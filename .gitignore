@@ -1,0 +1,72 @@
+# === Секреты и окружение (§6 задания Stage 1) ===
+.env
+.env.*
+*.pem
+*.key
+*.p8
+*.p12
+*.jks
+*.mobileprovision
+*.keystore
+secrets/
+credentials.json
+service-account*.json
+
+# === Зависимости ===
+node_modules/
+.pnpm-store/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# === Локальные базы данных (SQLCipher и пр.) ===
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# === Резервные копии и экспорт пользователя ===
+backups/
+*.backup
+*.bak
+export/
+
+# === Пользовательские данные ===
+user-data/
+*.userdata
+
+# === Сборки и артефакты ===
+dist/
+build/
+web-build/
+.expo/
+*.apk
+*.aab
+*.ipa
+*.tsbuildinfo
+
+# === Временные файлы и логи ===
+*.tmp
+*.log
+logs/
+.cache/
+tmp/
+.DS_Store
+Thumbs.db
+
+# === IDE / редакторы ===
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# === Тестовое покрытие ===
+coverage/
+.nyc_output/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

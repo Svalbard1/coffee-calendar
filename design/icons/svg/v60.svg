@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" role="img" aria-hidden="true">
+      <rect width="480" height="360" fill="#F0EBE2"/>
+      <ellipse cx="240" cy="306" rx="128" ry="13" fill="#6B5A47" opacity=".10"/>
+      
+  <path d="M83 64 Q105 77 121 97" stroke="#4A4035" stroke-width="8" fill="none" stroke-linecap="round"/>
+  <path d="M82 64 Q67 43 48 47" stroke="#4A4035" stroke-width="8" fill="none" stroke-linecap="round"/>
+  <path d="M125 95 Q151 108 166 130" stroke="#80634D" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <path d="M150 123 H329 L288 225 Q282 238 269 238 H210 Q197 238 191 225 Z" fill="#F8F4EA" stroke="#4A4035" stroke-width="3.5"/>
+  <path d="M163 130 L208 226 M202 128 L224 232 M240 127 V235 M279 128 L256 232 M316 130 L271 226" stroke="#D8CBB7" stroke-width="4" stroke-linecap="round"/>
+  <path d="M195 236 H285 L300 252 H180 Z" fill="#737A52" stroke="#4A4035" stroke-width="3"/>
+  <path d="M183 252 H297 L286 293 Q282 304 269 304 H211 Q198 304 194 293Z" fill="#E7DCCB" stroke="#4A4035" stroke-width="3"/>
+  <path d="M194 278 Q240 266 286 278 L281 295 Q240 305 199 295Z" fill="#80634D"/>
+  <path d="M297 260 Q344 253 348 278 Q344 296 294 290" fill="none" stroke="#4A4035" stroke-width="6"/>
+
+    </svg>
