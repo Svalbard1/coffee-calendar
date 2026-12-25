@@ -1,5 +1,7 @@
 # PROJECT_HANDOFF — Coffee Calendar
 
+> **Датированная пометка (2026-12-24, documentation closeout после Stage 4.1):** исторические строки ниже о HEAD `a3bd8f6`, восьми незакоммиченных файлах Stage 3C и «реализация приложения не начиналась» устарели: Stage 3C закоммичен как `984050e9d77c9cc60811911b13fe1a4342931f9d` (2026-12-24), после чего в рабочем дереве (незакоммиченном) выполнен Stage 4.1 Application Foundation — Expo SDK 58 каркас, Database Layer, Migration Runner, SecureStore key provider; native Android Development Build и SQLCipher проверены на реальном устройстве, итог PASS WITH FINDINGS. Для текущего состояния используйте `docs/development/IMPLEMENTATION_STATUS.md`; для правил Codex/Hermes — корневой `AGENTS.md` и `docs/development/CODEX_HANDOFF.md`. Исторические записи ниже сохранены, чтобы не переписывать историю.
+
 **Дата:** 2026-12-19; обновлено 2026-12-24 (Stage 3C.4.3 — Local-only Project Handoff Refresh; предыдущее обновление — 2026-12-21 после Stage 2B)
 **Ветка:** `main` (по N-05 commit/push — только по явной команде владельца)
 **Git-состояние (проверено 2026-12-24; два состояния — закоммиченный baseline и рабочее дерево):**

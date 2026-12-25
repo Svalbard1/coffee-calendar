@@ -51,4 +51,8 @@
 
 ## Структура репозитория
 
-`apps/mobile/`, `services/api/` и `infra/docker/` пока являются заготовками. Их наполнение начнётся после архитектурного ревью и утверждения решений.
+`apps/mobile/` содержит Stage 4.1 Application Foundation и ограниченный локальный Recipe data layer; Recipe-срез прошёл независимое ревью Codex. UI и операции остальных доменов ещё не реализованы. `services/api/` и `infra/docker/` остаются заготовками; backend не входит в Local-only scope.
+
+## AI development handoff
+
+Для работы с Codex и локальным Hermes/Qwen4 начните с корневого `AGENTS.md`. Текущий статус проекта: `docs/development/IMPLEMENTATION_STATUS.md`; процесс Codex ↔ Hermes: `docs/development/CODEX_HANDOFF.md`; описание продукта: `docs/product/PRODUCT_BRIEF.md`.
