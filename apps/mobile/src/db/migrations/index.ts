@@ -6,9 +6,10 @@
  */
 import { infrastructureMetaMigration } from './001-infrastructure-meta';
 import { recipesMigration } from './002-recipes';
+import { brewSessionMigration } from './003-brew-session';
 import type { Migration } from './runner';
 
-export const BUILT_IN_MIGRATIONS: readonly Migration[] = [infrastructureMetaMigration, recipesMigration];
+export const BUILT_IN_MIGRATIONS: readonly Migration[] = [infrastructureMetaMigration, recipesMigration, brewSessionMigration];
 
 export { MigrationRunner } from './runner';
 export type { Migration, MigrationResult } from './runner';
