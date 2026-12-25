@@ -1,22 +1,24 @@
 # Coffee Calendar — актуальное состояние проекта
 
-**Снимок состояния:** 2026-12-25 (после Recipe-среза и публикации коммитов в `origin/main`)
+**Снимок состояния:** 2026-12-26 (после BrewSession-003 среза и публикации коммита `87a5515` в `origin/main`)
 **Назначение:** актуальная точка восстановления контекста для Codex и Hermes. Повторно проверять локальный Git перед каждой реализационной задачей.
+
+**Обновление 2026-12-26 (BrewSession data layer / RB-BS1, миграция 003):** ограничен BrewSession-срез (вариант A; owner-решение RB-BS1 от 2026-12-25, commit `6226652`) реализован и опубликован. Migration 003: таблицы `brew_session`, `recipe_snapshot`, `recipe_snapshot_ingredient`, `brew_void` + 4 no-physical-delete триггера (B-4/B-8/B-10, D1). Domain `src/domain/brew-session/` (types, validation B-1..B-13, lifecycle), `BrewSessionRepository`. Коммит `87a5515` (`feat: add BrewSession data layer (RB-BS1)`), запушен в `origin/main`. Native-верификация на Nothing A142: **PASS 24/24** (P1–P4: fresh v0→v3, schema/constraints, reopen, upgrade v2→v3) — отчёт `/tmp/coffee-calendar-native-003-verification-report.md`. Полный Jest — 234/234 (12 suites). App DB на устройстве — v3.
 
 **Обновление 2026-12-25:** ограниченный локальный Recipe data layer по owner-approved RB-1 реализован, прошёл независимое ревью Codex (PASS) и опубликован в `origin/main`. Stage 4.1 и документационный closeout также опубликованы. Реализованы доменная модель и валидация, каталог методов, миграция 002 и Repository Layer; полный Jest — 138/138, Recipe-suite — 92/92. Native SQLCipher для Recipe-миграции 002 отдельно проверен на реальном устройстве (Nothing A142, реальный upgrade v1→v2, данные не повреждены) — 2026-12-25, вердикт PASS 29/29 (P1–P4); юнит-тесты миграций используют Node SQLite и native-проверку не заменяют. UI и остальные домены не реализованы; `DOMAIN_MODEL.md` сохраняет статус DRAFT.
 
 ## 1. Git baseline
 
-Фактическое состояние после публикации проверено `git status`, `git rev-parse` и сравнением с upstream 2026-12-25:
+Фактическое состояние после публикации проверено `git status`, `git rev-parse` и сравнением с upstream (`git ls-remote origin refs/heads/main`) 2026-12-26:
 
 - Repository: `Svalbard1/coffee-calendar` (origin: https://github.com/Svalbard1/coffee-calendar.git)
 - Branch: `main`
-- HEAD и `origin/main`: `f599a1f53b6012a57d3ab4086999dffb55427b06` (ahead/behind 0/0).
-- Последние коммиты: `f599a1f docs: record approved baselines and implementation status`; `847506b feat: add local mobile and recipe data layer`.
-- Staged: 0; untracked: 0; tracked-изменения: 1 (этот файл — pending closeout-правка, см. отчёт `/tmp/coffee-calendar-status-closeout.md`).
-- Stage 4.1, Recipe local data layer и документационный closeout закоммичены и запушены. Подробный результат публикации: `/tmp/coffee-calendar-commit-push.md`.
+- HEAD и `origin/main`: `87a5515151fae49f65c44ac48e5d9632edcecb0f` (ahead/behind 0/0).
+- Последние коммиты: `87a5515 feat: add BrewSession data layer (RB-BS1)`; `6226652 docs(decisions): зафиксировать RB-BS1 — baseline ограниченного BrewSession-среза (вариант A)`; `0ed0a6d docs: record Recipe native verification status`.
+- Staged: 0; untracked: 0; tracked-изменения: 0 (рабочее дерево чистое).
+- Stage 4.1, Recipe local data layer (002), BrewSession data layer (003) и документационный closeout закоммичены и запушены.
 
-Это снимок на 2026-12-25, не замена свежему `git status`. На старте следующей задачи Hermes обязан заново проверить фактические branch/HEAD/status/remotes.
+Это снимок на 2026-12-26, не замена свежему `git status`. На старте следующей задачи Hermes обязан заново проверить фактические branch/HEAD/status/remotes.
 
 ## 2. Фактическое состояние реализации
 
@@ -27,13 +29,14 @@ Stage 4.1 Application Foundation **реализован, прошёл native-п�
 - Database Layer (`src/db/`): единое соединение на жизненный цикл приложения; сериализация доступа через `SerialMutex` (строгая FIFO-очередь, `src/db/mutex.ts`); `withTransactionAsync` из expo-sqlite намеренно не используется (документированная семантика: не эксклюзивен); SQLCipher guard и probe-чтение ключа на уровне `RawSqlExecutor` (`src/db/sqlcipher-guard.ts`); классификатор ошибок (`src/db/errors.ts`, в том числе `DATABASE_KEY_MISMATCH`);
 - CSPRNG (`src/db/csprng.ts`): ключ 32 байта; источник — `expo-crypto ~58.0.9`, `Crypto.getRandomBytesAsync` (по comment-метке в файле — решение владельца 2026-12-24); синхронный `getRandomBytes` запрещён из-за задокументированного fallback на `Math.random` в development;
 - Key provider (`src/db/key-provider.ts`): ключ создаётся только при первом запуске новой БД, хранится в `expo-secure-store` отдельно от БД и backup;
-- Migration Runner (`src/db/migrations/`): собственный runner на `PRAGMA user_version` (`runner.ts`: BEGIN IMMEDIATE...COMMIT, rollback при ошибке, запрет пропуска версий); миграции 001 (`infrastructure_meta`) и 002 (Recipe);
-- Recipe data layer (RB-1): `src/domain/recipe/` (типы, каталог, UUIDv7, валидация, lifecycle), `src/repositories/recipe-repository.ts`, таблицы Recipe/ingredients; локальная реализация без UI, синхронизации, RecipeSnapshot и BrewSession;
+- Migration Runner (`src/db/migrations/`): собственный runner на `PRAGMA user_version` (`runner.ts`: BEGIN IMMEDIATE...COMMIT, rollback при ошибке, запрет пропуска версий); миграции 001 (`infrastructure_meta`), 002 (Recipe) и 003 (BrewSession);
+- Recipe data layer (RB-1): `src/domain/recipe/` (типы, каталог, UUIDv7, валидация, lifecycle), `src/repositories/recipe-repository.ts`, таблицы Recipe/ingredients; локальная реализация без UI, синхронизации;
+- BrewSession data layer (RB-BS1, ограниченный срез вариант A): `src/domain/brew-session/` (типы, валидация B-1..B-13, lifecycle), `src/repositories/brew-session-repository.ts`, миграция 003 (`brew_session`, `recipe_snapshot`, `recipe_snapshot_ingredient`, `brew_void` + 4 no-physical-delete триггера); локальная реализация без UI, синхронизации, расхода/Inventory, Equipment;
 - минимальный стартовый экран `App.tsx` (состояние инфраструктуры);
-- тесты: `apps/mobile/tests/` — 9 suites, полный Jest 138/138; Recipe suites 92/92; `tsc --noEmit` чист. SQLite unit tests используют Node SQLite и не заменяют native SQLCipher-проверку;
+- тесты: `apps/mobile/tests/` — 12 suites, полный Jest 234/234; `tsc --noEmit` чист. SQLite unit tests используют Node SQLite и не заменяют native SQLCipher-проверку;
 - `apps/mobile/android/**` — сгенерирован CNG во время native-проверок, игнорируется `.gitignore` (`/android`), в git не входит; debug APK собран и установлен на устройство (native-отчёт, раздел 5).
 
-Recipe: ограниченный локальный data layer реализован и прошёл Codex review; UI не реализован. Не реализованы Inventory, BrewSession, Equipment, Finance, Maintenance, Backup/Restore/Export. Navigation, State Management и UI Kit не выбраны (TB-8 — Open / not selected).
+Recipe и BrewSession: ограниченные локальные data layers реализованы; UI не реализован. Не реализованы Inventory, Equipment, Finance, Maintenance, Backup/Restore/Export. BrewSession — ограниченный срез (вариант A): RecipeSnapshot + история приготовлений, без расхода (`BrewLogCoffeeConsumption`/`InventoryMovement`), связей Equipment и стоимости. Navigation, State Management и UI Kit не выбраны (TB-8 — Open / not selected).
 
 ## 3. Завершённые работы
 
@@ -50,6 +53,7 @@ Recipe: ограниченный локальный data layer реализов�
 | Stage 4.0.1 | Read-only technology baseline review | Завершён; отчёт `/tmp/coffee-calendar-stage-4-0-1-technology-baseline.md` |
 | Stage 4.1 | Application Foundation: Expo SDK 58 каркас, Database Layer + SerialMutex, Migration Runner, SecureStore key provider, SQLCipher, native-проверки на реальном устройстве | **PASS WITH FINDINGS**; опубликован в `847506b`; отчёты — раздел 11 |
 | Recipe local data layer (RB-1, 2026-12-25) | Типы и инварианты Recipe, закрытый каталог, миграция 002, локальный Repository Layer | **PASS**; независимое ревью Codex; опубликован в `847506b`; native SQLCipher проверен на устройстве (PASS 29/29, 2026-12-25, отчёт — §11) |
+| BrewSession data layer (RB-BS1, 2026-12-26) | Ограниченный срез (вариант A): типы/валидация B-1..B-13/lifecycle, миграция 003 (4 таблицы + 4 no-physical-delete триггера), BrewSessionRepository | **PASS**; Lead-ревью PASS WITH FINDINGS (наблюдения приняты/отложены); native-верификация PASS 24/24 (P1–P4, Nothing A142); опубликован в `87a5515`; отчёт — §11 |
 | Documentation closeout (2026-12-24) | Handoff-документы пакета, Часть 8 в `OWNER_DECISIONS.md`, навигация в `README.md`, датированная пометка в `PROJECT_HANDOFF.md`, этот `IMPLEMENTATION_STATUS.md` | Опубликован в `f599a1f`; следующий этап не запускался |
 
 ## 4. Что утверждено владельцем
@@ -155,12 +159,13 @@ Recipe: ограниченный локальный data layer реализов�
 - Stage 4.1 native-проверки: `/tmp/coffee-calendar-stage-4-1-native-android.md` (вердикт PASS WITH FINDINGS; устройство, команды и exit codes, метод и результаты шести проверок §5, находки N1–N9, ограничения честности).
 - Stage 4.1 cleanup harness: `/tmp/coffee-calendar-stage-4-1-harness-cleanup.md` (вердикт CLEANUP COMPLETE; удалён только `apps/mobile/native-runtime-checks.tsx`).
 - Recipe migration 002 native-верификация: `/tmp/coffee-calendar-migration-002-native.md` (вердикт PASS 29/29; устройство Nothing A142, реальный upgrade v1→v2 без потери данных, этапы P1–P4; находки F1–F4 — процесс/окружение, продуктовый код не затронут; harness-артефакты удалены, `index.ts`/`package.json` восстановлены к baseline).
+- BrewSession migration 003 native-верификация: `/tmp/coffee-calendar-native-003-verification-report.md` (вердикт PASS 24/24; устройство Nothing A142, этапы P1–P4: fresh v0→v3 (36 DDL stmt, SQLCipher guard 4.17.0 community), schema/constraints/triggers (4 таблицы + 4 триггера, canary recipe+session, 17/17 невалидных отклонено, 4 FK-сироты, D2 `recipe_snapshot.recipe_id` без FK), reopen (ключ не пересоздавался, 0 BEGIN/0 DDL), upgrade боевой БД v2→v3 с сохранением seed `stage-4.1-foundation`/`recipe=17`/`recipe_ingredient=7`; harness-артефакты удалены, `index.ts` восстановлен к baseline; RUN 1 FAIL'ы первого прогона — дефекты harness (не-UUID `device_id`, недостижимый assert B6), исправлены, не продуктовый код).
 - Handoff-пакет (источник добавленных документов): `/tmp/coffee-calendar-handoff-review/coffee-calendar-handoff/`.
 - Documentation closeout (этот этап): отчёт `/tmp/coffee-calendar-documentation-closeout.md`, полный diff `/tmp/coffee-calendar-documentation-closeout.diff`.
 - Добавленные handoff-документы: корневой `AGENTS.md`, `docs/product/PRODUCT_BRIEF.md`, `docs/product/USER_FLOWS.md`, `docs/architecture/APPROVED_TECHNICAL_BASELINE.md`, `docs/development/CODEX_HANDOFF.md`, `docs/development/CODEX_BOOTSTRAP_PROMPT.md`, `docs/development/STAGE_4_1_FOUNDATION_SPEC.md` — скопированы из пакета дословно.
 
 ## 12. Дальнейший процесс
 
-Codex — Technical Lead и Reviewer. Hermes/Qwen4 — основной локальный исполнитель. Использовать `docs/development/CODEX_HANDOFF.md` и корневой `AGENTS.md`.
+Lead (Hermes) — Technical Lead: контекст, планирование, технические решения, ревью, документация, Git, native-верификация. Coder (@hermes) — реализация; освобождён 2026-12-26 (распределение ролей на следующий этап — решение владельца). Использовать корневой `AGENTS.md`.
 
-Stage 4.1 завершён со статусом PASS WITH FINDINGS и опубликован. Ограниченный локальный Recipe data layer по RB-1 реализован 2026-12-25, прошёл независимое ревью Codex (PASS) и опубликован; native SQLCipher для Recipe-миграции 002 проверен на реальном устройстве (Nothing A142, реальный upgrade v1→v2) — PASS 29/29, 2026-12-25 (отчёт — §11). Не включать в Recipe scope UI, RecipeSnapshot, BrewSession или другие домены без отдельного решения владельца. Следующий этап реализации не утверждён; roadmap остаётся предварительным. Commit/push завершены (см. §1 и `/tmp/coffee-calendar-commit-push.md`). Отчёт и полный diff реализации: `/tmp/coffee-calendar-recipe-core.md` и `/tmp/coffee-calendar-recipe-core.diff`.
+Stage 4.1 завершён со статусом PASS WITH FINDINGS и опубликован. Recipe data layer (RB-1, миграция 002) реализован 2026-12-25 и опубликован; native SQLCipher проверен на реальном устройстве (Nothing A142, upgrade v1→v2) — PASS 29/29. BrewSession data layer (RB-BS1, ограниченный срез вариант A, миграция 003) реализован 2026-12-26: Lead-ревью PASS WITH FINDINGS (наблюдения приняты/отложены), native-верификация PASS 24/24 (P1–P4), коммит `87a5515` опубликован в `origin/main`. Не включать в BrewSession scope UI, расход/Inventory, Equipment или стоимость без отдельного решения владельца (RB-BS1 вариант A). Следующий этап реализации не утверждён; roadmap остаётся предварительным. Рекомендуемый следующий этап — P3 Inventory (ограниченный срез, без `stock_conflict`/RD-B4 и себестоимости/RD-B2) — на согласовании у владельца. Commit/push завершены (см. §1).
