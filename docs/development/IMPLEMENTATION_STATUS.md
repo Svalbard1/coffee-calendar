@@ -1,30 +1,26 @@
 # Coffee Calendar — актуальное состояние проекта
 
-**Снимок состояния:** 2026-12-24 (documentation closeout после Stage 4.1)
+**Снимок состояния:** 2026-12-25 (после Recipe-среза и публикации коммитов в `origin/main`)
 **Назначение:** актуальная точка восстановления контекста для Codex и Hermes. Повторно проверять локальный Git перед каждой реализационной задачей.
 
-**Обновление 2026-12-25:** ограниченный локальный Recipe data layer по owner-approved RB-1 реализован в рабочем дереве и прошёл независимое ревью Codex (PASS). Реализованы доменная модель и валидация, каталог методов, миграция 002 и Repository Layer; полный Jest — 138/138, Recipe-suite — 92/92. Native SQLCipher отдельно для Recipe migration не заявляется: миграционные тесты используют Node SQLite. UI и остальные домены не реализованы; `DOMAIN_MODEL.md` сохраняет статус DRAFT.
+**Обновление 2026-12-25:** ограниченный локальный Recipe data layer по owner-approved RB-1 реализован, прошёл независимое ревью Codex (PASS) и опубликован в `origin/main`. Stage 4.1 и документационный closeout также опубликованы. Реализованы доменная модель и валидация, каталог методов, миграция 002 и Repository Layer; полный Jest — 138/138, Recipe-suite — 92/92. Native SQLCipher отдельно для Recipe migration не заявляется: миграционные тесты используют Node SQLite. UI и остальные домены не реализованы; `DOMAIN_MODEL.md` сохраняет статус DRAFT.
 
 ## 1. Git baseline
 
-Подтверждённое состояние на момент documentation closeout (проверено `git status` / `git rev-parse` 2026-12-24):
+Фактическое состояние после публикации проверено `git status`, `git rev-parse` и сравнением с upstream 2026-12-25:
 
 - Repository: `Svalbard1/coffee-calendar` (origin: https://github.com/Svalbard1/coffee-calendar.git)
 - Branch: `main`
-- HEAD: `984050e9d77c9cc60811911b13fe1a4342931f9d`
-- Commit: `docs: finalize local-only documentation refresh` (Stage 3C)
-- Parent: `a3bd8f6e87bfaf92ad731a82f7ef3b537d70404c`
-- `origin/main` совпадает с HEAD (ahead/behind 0/0).
-- Staged: 0. Tracked-изменения на момент pre-check этого closeout: 0.
-- Untracked на момент pre-check: **17 записей** — baseline Stage 4.1 (pnpm workspace + `apps/mobile/**`). После этого closeout добавлены 8 новых handoff-документов (раздел 11) и изменены 3 tracked-документа (`docs/decisions/OWNER_DECISIONS.md`, `README.md`, `docs/development/PROJECT_HANDOFF.md`); staged по-прежнему 0.
+- HEAD и `origin/main`: `f599a1f53b6012a57d3ab4086999dffb55427b06` (ahead/behind 0/0).
+- Последние коммиты: `f599a1f docs: record approved baselines and implementation status`; `847506b feat: add local mobile and recipe data layer`.
+- Staged: 0; untracked: 0; tracked-изменения: 1 (этот файл — pending closeout-правка, см. отчёт `/tmp/coffee-calendar-status-closeout.md`).
+- Stage 4.1, Recipe local data layer и документационный closeout закоммичены и запушены. Подробный результат публикации: `/tmp/coffee-calendar-commit-push.md`.
 
-Stage 4.1 и этот documentation closeout **не закоммичены и не запушены**: commit/push не выполнялись (N-05). Описанное ниже — состояние рабочего дерева, а не история коммитов.
-
-Это снимок, не замена свежему `git status`. На старте следующей задачи Hermes обязан заново проверить фактические branch/HEAD/status/remotes.
+Это снимок на 2026-12-25, не замена свежему `git status`. На старте следующей задачи Hermes обязан заново проверить фактические branch/HEAD/status/remotes.
 
 ## 2. Фактическое состояние реализации
 
-Stage 4.1 Application Foundation **реализован в рабочем дереве (не закоммичен)**. Состав по фактически присутствующим файлам:
+Stage 4.1 Application Foundation **реализован, прошёл native-проверки и опубликован**. Состав по фактически присутствующим файлам:
 
 - корень репозитория: pnpm workspace — `package.json` (`packageManager: pnpm@12.15.0`, scripts `mobile:typecheck` / `mobile:test`), `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `.nvmrc` = 24.22.2, engines node `>=24.22.0 <25.0.0`;
 - `apps/mobile/`: Expo SDK 58 (`expo ~58.1.5`), React Native 0.88.2, React 19.3.0, TypeScript ~6.0.3, jest-expo ~58.0.18; `app.json` — plugins `expo-dev-client` и `expo-sqlite {useSQLCipher: true}`, package `com.svalbard1.coffeecalendar`, version 1.0.0; `index.ts` регистрирует `App` (временный harness удалён, раздел 7);
@@ -52,9 +48,9 @@ Recipe: ограниченный локальный data layer реализов�
 | Stage 3B | Финальный аудит доменных/архитектурных решений | PASS WITH FINDINGS; findings учтены в документации |
 | Stage 3C.1–3C.4.3.1 | Local-only документационная адаптация, MVP/Roadmap/Handoff | Изменения вошли в commit `984050e` |
 | Stage 4.0.1 | Read-only technology baseline review | Завершён; отчёт `/tmp/coffee-calendar-stage-4-0-1-technology-baseline.md` |
-| Stage 4.1 | Application Foundation: Expo SDK 58 каркас, Database Layer + SerialMutex, Migration Runner, SecureStore key provider, SQLCipher, native-проверки на реальном устройстве | **PASS WITH FINDINGS**; рабочее дерево; отчёты — раздел 11 |
-| Recipe local data layer (RB-1, 2026-12-25) | Типы и инварианты Recipe, закрытый каталог, миграция 002, локальный Repository Layer | **PASS**; независимое ревью Codex; native SQLCipher отдельно не перепроверялся |
-| Documentation closeout (2026-12-24) | Handoff-документы пакета, Часть 8 в `OWNER_DECISIONS.md`, навигация в `README.md`, датированная пометка в `PROJECT_HANDOFF.md`, этот `IMPLEMENTATION_STATUS.md` | Документационная работа; не закоммичен; следующий этап не запускался |
+| Stage 4.1 | Application Foundation: Expo SDK 58 каркас, Database Layer + SerialMutex, Migration Runner, SecureStore key provider, SQLCipher, native-проверки на реальном устройстве | **PASS WITH FINDINGS**; опубликован в `847506b`; отчёты — раздел 11 |
+| Recipe local data layer (RB-1, 2026-12-25) | Типы и инварианты Recipe, закрытый каталог, миграция 002, локальный Repository Layer | **PASS**; независимое ревью Codex; опубликован в `847506b`; native SQLCipher отдельно не перепроверялся |
+| Documentation closeout (2026-12-24) | Handoff-документы пакета, Часть 8 в `OWNER_DECISIONS.md`, навигация в `README.md`, датированная пометка в `PROJECT_HANDOFF.md`, этот `IMPLEMENTATION_STATUS.md` | Опубликован в `f599a1f`; следующий этап не запускался |
 
 ## 4. Что утверждено владельцем
 
@@ -86,7 +82,7 @@ Recipe: ограниченный локальный data layer реализов�
   - бонус (помимо §5): per-connection PRAGMA — PASS (`journal_mode='wal'`, `foreign_keys=1`).
 - Находки — исключительно окружение/процесс (N1–N9, раздел 6); продуктовый код `src/db/**` при native-проверках не изменялся.
 - Ограничения честности (из отчёта): проверка заголовков фиксирует только отсутствие plaintext-заголовка у трёх файлов (полный дифф-анализ содержимого не делался); фикстуры ключей A/B детерминированные (боевой ключ генерируется CSPRNG и в отчёте не фигурирует); прогон выполнен на Android 17 (API 37) — поведение на других версиях ОС не проверялось.
-- **Следующий этап владельцем не утверждён и не запускается.** Stage 4.1 завершён как проверочный этап; коммит/push результатов Stage 4.1 и этого closeout не выполнялись.
+- **Следующий этап владельцем не утверждён и не запускается автоматически.** Stage 4.1 завершён как проверочный этап; его код, Recipe-срез и документационный closeout опубликованы в двух коммитах (см. §1).
 
 ## 6. Stage 4.1 — находки (N1–N9, статусы не повышались)
 
@@ -106,7 +102,7 @@ Recipe: ограниченный локальный data layer реализов�
 
 - Для native-проверок §5 использовался временный test-only harness `apps/mobile/native-runtime-checks.tsx`, собранный на продуктовых классах (`CoffeeCalendarDatabase` / `createApplicationDatabase` / `BUILT_IN_MIGRATIONS` / SecureStore-адаптер); подключён через `index.ts` на время проверок.
 - После проверок `index.ts` восстановлен (снова `registerRootComponent(App)`), а сам harness-файл **удалён** (`rm`, exit 0) по команде владельца 2026-12-24. Это единственный файл, изменённый при cleanup; `git rm` не использовался (файл был untracked), индекс не тронут.
-- После cleanup: ссылок на harness в коде нет; `tsc --noEmit` → 0; untracked вернулись к 17 записям (baseline Stage 4.1); tracked-modified 0; staged 0.
+- Исторический Git-снимок сразу после cleanup 2026-12-24: ссылок на harness в коде нет; `tsc --noEmit` → 0; тогда untracked вернулись к 17 записям, tracked-modified 0, staged 0. Текущий Git-снимок см. §1.
 - Тестовые данные проверок — отдельные БД (`native-check-wrongkey.db`, отдельная запись SecureStore); пользовательские данные устройства не затрагивались.
 - Подробности — `/tmp/coffee-calendar-stage-4-1-harness-cleanup.md` (вердикт CLEANUP COMPLETE, без отклонений).
 
@@ -149,8 +145,8 @@ Recipe: ограниченный локальный data layer реализов�
 - `docs/adr/ADR-0002-local-first-data.md` остаётся Proposed как документ целиком; его старые server sync предложения не входят в текущий scope.
 - `docs/architecture/overview.md` описывает старую mobile + backend модель и не должен применяться как действующая архитектура без сверки с LO-1 и новым baseline.
 - `docs/architecture/ARCHITECTURE_PROPOSAL_v0.3.md` содержит исторические предложения о backup encryption и sync; применяются только совместимые с owner decisions части.
-- `docs/development/PROJECT_HANDOFF.md` содержит исторические утверждения, что Stage 3C был не закоммичен и HEAD был `a3bd8f6`. Они устарели после `984050e`; датированная пометка об устаревшем Git snapshot после Stage 4.1 добавлена 2026-12-24 (documentation closeout), исторические записи сохранены. Для текущего состояния использовать этот документ.
-- Корневой `AGENTS.md` добавлен из handoff-пакета; его раздел 8 обновлён в финальном closeout (2026-12-24): Stage 4.1 зафиксирован как завершённый в рабочем дереве со статусом PASS WITH FINDINGS, старая формулировка о незавершённом Stage 4.1 удалена. `AGENTS.md` отправляет за текущим состоянием в этот документ (разделы 2–7); текущий статус указан согласованно в разделе 8 `AGENTS.md`, в этом документе и в шапке `docs/development/STAGE_4_1_FOUNDATION_SPEC.md`.
+- `docs/development/PROJECT_HANDOFF.md` содержит исторические утверждения, что Stage 3C был не закоммичен и HEAD был `a3bd8f6`; они устарели после `984050e`. Позднейшие Git-снимки в handoff также исторические. Для фактического состояния использовать этот документ и проверять Git заново.
+- Корневой `AGENTS.md` добавлен из handoff-пакета; его раздел 8 указывает, что Stage 4.1 завершён в рабочем дереве со статусом PASS WITH FINDINGS. После этого Stage 4.1 и ограниченный Recipe-срез опубликованы; точный Git baseline указан в §1 этого документа. Текущие продуктовые границы Recipe приведены в §2 и в RB-1 (`OWNER_DECISIONS.md`, Часть 10).
 - `docs/product/mvp.md` и `docs/development/roadmap.md` сохраняют предварительный статус, где это прямо указано; порядок доменной реализации этим closeout не пересматривался.
 
 ## 11. Отчёты и источники контекста
@@ -166,4 +162,4 @@ Recipe: ограниченный локальный data layer реализов�
 
 Codex — Technical Lead и Reviewer. Hermes/Qwen4 — основной локальный исполнитель. Использовать `docs/development/CODEX_HANDOFF.md` и корневой `AGENTS.md`.
 
-Stage 4.1 завершён со статусом PASS WITH FINDINGS. Ограниченный локальный Recipe data layer по RB-1 реализован 2026-12-25 и прошёл независимое ревью Codex (PASS); текущая задача — коммит и push по прямой команде владельца. Не включать в Recipe scope UI, RecipeSnapshot, BrewSession или другие домены без отдельного решения владельца. Отчёт и полный diff: `/tmp/coffee-calendar-recipe-core.md` и `/tmp/coffee-calendar-recipe-core.diff`.
+Stage 4.1 завершён со статусом PASS WITH FINDINGS и опубликован. Ограниченный локальный Recipe data layer по RB-1 реализован 2026-12-25, прошёл независимое ревью Codex (PASS) и опубликован; native SQLCipher отдельно для Recipe migration не перепроверялся. Не включать в Recipe scope UI, RecipeSnapshot, BrewSession или другие домены без отдельного решения владельца. Следующий этап реализации не утверждён; roadmap остаётся предварительным. Commit/push завершены (см. §1 и `/tmp/coffee-calendar-commit-push.md`). Отчёт и полный diff реализации: `/tmp/coffee-calendar-recipe-core.md` и `/tmp/coffee-calendar-recipe-core.diff`.
