@@ -3,7 +3,7 @@
 **Снимок состояния:** 2026-12-25 (после Recipe-среза и публикации коммитов в `origin/main`)
 **Назначение:** актуальная точка восстановления контекста для Codex и Hermes. Повторно проверять локальный Git перед каждой реализационной задачей.
 
-**Обновление 2026-12-25:** ограниченный локальный Recipe data layer по owner-approved RB-1 реализован, прошёл независимое ревью Codex (PASS) и опубликован в `origin/main`. Stage 4.1 и документационный closeout также опубликованы. Реализованы доменная модель и валидация, каталог методов, миграция 002 и Repository Layer; полный Jest — 138/138, Recipe-suite — 92/92. Native SQLCipher отдельно для Recipe migration не заявляется: миграционные тесты используют Node SQLite. UI и остальные домены не реализованы; `DOMAIN_MODEL.md` сохраняет статус DRAFT.
+**Обновление 2026-12-25:** ограниченный локальный Recipe data layer по owner-approved RB-1 реализован, прошёл независимое ревью Codex (PASS) и опубликован в `origin/main`. Stage 4.1 и документационный closeout также опубликованы. Реализованы доменная модель и валидация, каталог методов, миграция 002 и Repository Layer; полный Jest — 138/138, Recipe-suite — 92/92. Native SQLCipher для Recipe-миграции 002 отдельно проверен на реальном устройстве (Nothing A142, реальный upgrade v1→v2, данные не повреждены) — 2026-12-25, вердикт PASS 29/29 (P1–P4); юнит-тесты миграций используют Node SQLite и native-проверку не заменяют. UI и остальные домены не реализованы; `DOMAIN_MODEL.md` сохраняет статус DRAFT.
 
 ## 1. Git baseline
 
@@ -49,7 +49,7 @@ Recipe: ограниченный локальный data layer реализов�
 | Stage 3C.1–3C.4.3.1 | Local-only документационная адаптация, MVP/Roadmap/Handoff | Изменения вошли в commit `984050e` |
 | Stage 4.0.1 | Read-only technology baseline review | Завершён; отчёт `/tmp/coffee-calendar-stage-4-0-1-technology-baseline.md` |
 | Stage 4.1 | Application Foundation: Expo SDK 58 каркас, Database Layer + SerialMutex, Migration Runner, SecureStore key provider, SQLCipher, native-проверки на реальном устройстве | **PASS WITH FINDINGS**; опубликован в `847506b`; отчёты — раздел 11 |
-| Recipe local data layer (RB-1, 2026-12-25) | Типы и инварианты Recipe, закрытый каталог, миграция 002, локальный Repository Layer | **PASS**; независимое ревью Codex; опубликован в `847506b`; native SQLCipher отдельно не перепроверялся |
+| Recipe local data layer (RB-1, 2026-12-25) | Типы и инварианты Recipe, закрытый каталог, миграция 002, локальный Repository Layer | **PASS**; независимое ревью Codex; опубликован в `847506b`; native SQLCipher проверен на устройстве (PASS 29/29, 2026-12-25, отчёт — §11) |
 | Documentation closeout (2026-12-24) | Handoff-документы пакета, Часть 8 в `OWNER_DECISIONS.md`, навигация в `README.md`, датированная пометка в `PROJECT_HANDOFF.md`, этот `IMPLEMENTATION_STATUS.md` | Опубликован в `f599a1f`; следующий этап не запускался |
 
 ## 4. Что утверждено владельцем
@@ -154,6 +154,7 @@ Recipe: ограниченный локальный data layer реализов�
 - Stage 4.0.1 (technology baseline): `/tmp/coffee-calendar-stage-4-0-1-technology-baseline.md`. Содержит источники и подробности Expo SDK58, SQLCipher guard, `expo-sqlite` transaction semantics, Drizzle comparison и SecureStore behavior. В случае отсутствия файла Codex должен опираться на репозиторные документы и повторно проверять актуальные версии/документацию при необходимости.
 - Stage 4.1 native-проверки: `/tmp/coffee-calendar-stage-4-1-native-android.md` (вердикт PASS WITH FINDINGS; устройство, команды и exit codes, метод и результаты шести проверок §5, находки N1–N9, ограничения честности).
 - Stage 4.1 cleanup harness: `/tmp/coffee-calendar-stage-4-1-harness-cleanup.md` (вердикт CLEANUP COMPLETE; удалён только `apps/mobile/native-runtime-checks.tsx`).
+- Recipe migration 002 native-верификация: `/tmp/coffee-calendar-migration-002-native.md` (вердикт PASS 29/29; устройство Nothing A142, реальный upgrade v1→v2 без потери данных, этапы P1–P4; находки F1–F4 — процесс/окружение, продуктовый код не затронут; harness-артефакты удалены, `index.ts`/`package.json` восстановлены к baseline).
 - Handoff-пакет (источник добавленных документов): `/tmp/coffee-calendar-handoff-review/coffee-calendar-handoff/`.
 - Documentation closeout (этот этап): отчёт `/tmp/coffee-calendar-documentation-closeout.md`, полный diff `/tmp/coffee-calendar-documentation-closeout.diff`.
 - Добавленные handoff-документы: корневой `AGENTS.md`, `docs/product/PRODUCT_BRIEF.md`, `docs/product/USER_FLOWS.md`, `docs/architecture/APPROVED_TECHNICAL_BASELINE.md`, `docs/development/CODEX_HANDOFF.md`, `docs/development/CODEX_BOOTSTRAP_PROMPT.md`, `docs/development/STAGE_4_1_FOUNDATION_SPEC.md` — скопированы из пакета дословно.
@@ -162,4 +163,4 @@ Recipe: ограниченный локальный data layer реализов�
 
 Codex — Technical Lead и Reviewer. Hermes/Qwen4 — основной локальный исполнитель. Использовать `docs/development/CODEX_HANDOFF.md` и корневой `AGENTS.md`.
 
-Stage 4.1 завершён со статусом PASS WITH FINDINGS и опубликован. Ограниченный локальный Recipe data layer по RB-1 реализован 2026-12-25, прошёл независимое ревью Codex (PASS) и опубликован; native SQLCipher отдельно для Recipe migration не перепроверялся. Не включать в Recipe scope UI, RecipeSnapshot, BrewSession или другие домены без отдельного решения владельца. Следующий этап реализации не утверждён; roadmap остаётся предварительным. Commit/push завершены (см. §1 и `/tmp/coffee-calendar-commit-push.md`). Отчёт и полный diff реализации: `/tmp/coffee-calendar-recipe-core.md` и `/tmp/coffee-calendar-recipe-core.diff`.
+Stage 4.1 завершён со статусом PASS WITH FINDINGS и опубликован. Ограниченный локальный Recipe data layer по RB-1 реализован 2026-12-25, прошёл независимое ревью Codex (PASS) и опубликован; native SQLCipher для Recipe-миграции 002 проверен на реальном устройстве (Nothing A142, реальный upgrade v1→v2) — PASS 29/29, 2026-12-25 (отчёт — §11). Не включать в Recipe scope UI, RecipeSnapshot, BrewSession или другие домены без отдельного решения владельца. Следующий этап реализации не утверждён; roadmap остаётся предварительным. Commit/push завершены (см. §1 и `/tmp/coffee-calendar-commit-push.md`). Отчёт и полный diff реализации: `/tmp/coffee-calendar-recipe-core.md` и `/tmp/coffee-calendar-recipe-core.diff`.
