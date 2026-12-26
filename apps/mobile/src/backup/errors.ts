@@ -26,3 +26,36 @@ export class BackupError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * Коды ошибок слоя Full Restore (RB-BK2, план §3.3).
+ *
+ * Безопасность сообщений (§8 Stage 4.1): сообщения не содержат
+ * пользовательских данных и значений полей — только внутренний
+ * идентификатор файла/колонки (имена записей архива и колонок —
+ * константы формата, не данные пользователя) и индекс строки.
+ */
+export type RestoreErrorCode =
+  /** Архив ZIP нарушен: структура, CRC32, метод сжатия или отсутствует manifest.json. */
+  | 'RESTORE_ARCHIVE_ERROR'
+  /** manifest.json невалиден: состав полей, backup_format_version != 1, некорректные значения. */
+  | 'RESTORE_MANIFEST_ERROR'
+  /** CSV нарушен: заголовок не совпадает с каталогом формата, структура полей повреждена, отсутствует файл сущности. */
+  | 'RESTORE_CSV_ERROR'
+  /** Недопустимое значение строки: не integer, не ISO 8601 UTC, невалидный JSON, пустое значение в NOT NULL-колонке, дубликат PK. */
+  | 'RESTORE_INVALID_ROW'
+  /** Нарушение связи: значение FK-колонки отсутствует среди ID родительской таблицы в этом же архиве. */
+  | 'RESTORE_RELATION_ERROR'
+  /** Ошибка применения: пост-проверка после импорта не прошла (счётчики строк, foreign_key_check). */
+  | 'RESTORE_APPLY_ERROR';
+
+/** Типизированная ошибка слоя Full Restore (file-local, прецедент BackupError). */
+export class RestoreError extends Error {
+  readonly code: RestoreErrorCode;
+
+  constructor(code: RestoreErrorCode, message: string) {
+    super(message);
+    this.name = 'RestoreError';
+    this.code = code;
+  }
+}

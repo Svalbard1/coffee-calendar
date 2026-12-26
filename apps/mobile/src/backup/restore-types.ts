@@ -1,0 +1,302 @@
+/**
+ * Спецификации формата Full Restore (RB-BK2, план §3.2–3.3).
+ *
+ * Единственный источник истины для reverse-операции RB-BK1:
+ * - состав и типы колонок 8 сущностей (паритет с BACKUP_ENTITIES
+ *   фиксируется тестом restore-parity — дрейф каталога невозможен);
+ * - порядок импорта (топологический, с учётом FK-графа 002/003/004);
+ * - порядок удаления при замене (обратный топологическому);
+ * - точные DDL 7 DELETE-триггеров (копии миграций 002/003/004 —
+ *   restore снимает и восстанавливает их на время транзакции, LO-6);
+ * - спецификации связей (FK-препроверка ДО применения, LO-6).
+ *
+ * Nullability колонок точно соответствует DDL миграций 002/003/004
+ * (сверено построчно): ошибка в flag означала бы либо отказ на
+ * валидных данных, либо пропуск NOT NULL-нарушения до вставки.
+ */
+import type { BackupManifest } from './types';
+
+/** Тип колонки формата backup (определяет правило разбора значения). */
+export type RestoreColumnType = 'text' | 'integer' | 'datetime' | 'json';
+
+/** Спецификация колонки: имя, тип формата, допустимость NULL (по DDL схемы). */
+export interface RestoreColumnSpec {
+  readonly name: string;
+  readonly type: RestoreColumnType;
+  readonly nullable: boolean;
+}
+
+/** Спецификация сущности формата: таблица, CSV-файл, колонки, PRIMARY KEY. */
+export interface RestoreEntitySpec {
+  readonly table: string;
+  readonly csvFile: string;
+  readonly columns: readonly RestoreColumnSpec[];
+  readonly primaryKey: readonly string[];
+}
+
+/** Спецификация связи: FK-колонка потомка -> PK-колонка родителя (FK-препроверка). */
+export interface RestoreRelationSpec {
+  readonly childTable: string;
+  readonly childColumn: string;
+  readonly parentTable: string;
+  readonly parentColumn: string;
+}
+
+/** Строка после разбора и валидации: значения для bind-параметров INSERT. */
+export type RestoredRow = readonly (string | number | null)[];
+
+/** Сущность после разбора: таблица, CSV-файл, строки (для применения). */
+export interface RestoredEntity {
+  readonly table: string;
+  readonly csvFile: string;
+  readonly rows: readonly RestoredRow[];
+}
+
+/** Результат Full Restore (LO-6: полная замена активных данных). */
+export interface RestoreResult {
+  readonly manifest: BackupManifest;
+  /** Количество восстановленных строк на таблицу (пост-проверка до COMMIT). */
+  readonly restoredCounts: Readonly<Record<string, number>>;
+}
+
+/**
+ * Каталог сущностей формата в ПОРЯДКЕ ИМПОРТА (топологический, FK-граф
+ * 002/003/004): recipe -> recipe_ingredient -> coffee_lot -> brew_session
+ * -> recipe_snapshot -> recipe_snapshot_ingredient -> brew_void ->
+ * inventory_movement. Каждый FK-потомок идёт после своего родителя.
+ */
+export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
+  {
+    table: 'recipe',
+    csvFile: 'recipe.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'name', type: 'text', nullable: false },
+      { name: 'method_code', type: 'text', nullable: false },
+      { name: 'dose_per_serving_g', type: 'integer', nullable: false },
+      { name: 'status', type: 'text', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'updated_at', type: 'datetime', nullable: false },
+      { name: 'version', type: 'integer', nullable: false },
+      { name: 'description', type: 'text', nullable: true },
+      { name: 'default_servings', type: 'integer', nullable: true },
+      { name: 'water_ml', type: 'integer', nullable: true },
+      { name: 'brew_time_s', type: 'integer', nullable: true },
+      { name: 'water_temp_c', type: 'integer', nullable: true },
+      { name: 'grind_size', type: 'text', nullable: true },
+      { name: 'method_params', type: 'json', nullable: true },
+      { name: 'notes', type: 'text', nullable: true },
+      { name: 'deleted_at', type: 'datetime', nullable: true },
+    ],
+  },
+  {
+    table: 'recipe_ingredient',
+    csvFile: 'recipe_ingredient.csv',
+    primaryKey: ['recipe_id', 'position'],
+    columns: [
+      { name: 'recipe_id', type: 'text', nullable: false },
+      { name: 'position', type: 'integer', nullable: false },
+      { name: 'ingredient_type', type: 'text', nullable: false },
+      { name: 'label', type: 'text', nullable: true },
+      { name: 'share_bps', type: 'integer', nullable: true },
+      { name: 'quantity', type: 'integer', nullable: true },
+      { name: 'unit', type: 'text', nullable: true },
+    ],
+  },
+  {
+    table: 'coffee_lot',
+    csvFile: 'coffee_lot.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'name', type: 'text', nullable: false },
+      { name: 'purchase_weight_g', type: 'integer', nullable: false },
+      { name: 'purchase_price', type: 'integer', nullable: false },
+      { name: 'discount', type: 'integer', nullable: false },
+      { name: 'shipping', type: 'integer', nullable: false },
+      { name: 'currency', type: 'text', nullable: false },
+      { name: 'purchased_at', type: 'datetime', nullable: false },
+      { name: 'version', type: 'integer', nullable: false },
+      { name: 'updated_at', type: 'datetime', nullable: false },
+      { name: 'deleted_at', type: 'datetime', nullable: true },
+    ],
+  },
+  {
+    table: 'brew_session',
+    csvFile: 'brew_session.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'op_id', type: 'text', nullable: false },
+      { name: 'recipe_id', type: 'text', nullable: false },
+      { name: 'method_code', type: 'text', nullable: false },
+      { name: 'servings_count', type: 'integer', nullable: false },
+      { name: 'total_dose', type: 'integer', nullable: false },
+      { name: 'occurred_at', type: 'datetime', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'device_id', type: 'text', nullable: false },
+      { name: 'rating', type: 'integer', nullable: true },
+      { name: 'notes', type: 'text', nullable: true },
+      { name: 'photo_ref', type: 'text', nullable: true },
+      { name: 'actual_brew_time_s', type: 'integer', nullable: true },
+      { name: 'actual_yield_g', type: 'integer', nullable: true },
+    ],
+  },
+  {
+    table: 'recipe_snapshot',
+    csvFile: 'recipe_snapshot.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'brew_session_id', type: 'text', nullable: false },
+      { name: 'recipe_id', type: 'text', nullable: false },
+      { name: 'recipe_version', type: 'integer', nullable: false },
+      { name: 'name', type: 'text', nullable: false },
+      { name: 'method_code', type: 'text', nullable: false },
+      { name: 'method_display_name', type: 'text', nullable: false },
+      { name: 'dose_per_serving_g', type: 'integer', nullable: false },
+      { name: 'water_ml', type: 'integer', nullable: true },
+      { name: 'brew_time_s', type: 'integer', nullable: true },
+      { name: 'water_temp_c', type: 'integer', nullable: true },
+      { name: 'grind_size', type: 'text', nullable: true },
+      { name: 'method_params', type: 'json', nullable: true },
+      { name: 'description', type: 'text', nullable: true },
+      { name: 'notes', type: 'text', nullable: true },
+      { name: 'created_at', type: 'datetime', nullable: false },
+    ],
+  },
+  {
+    table: 'recipe_snapshot_ingredient',
+    csvFile: 'recipe_snapshot_ingredient.csv',
+    primaryKey: ['snapshot_id', 'position'],
+    columns: [
+      { name: 'snapshot_id', type: 'text', nullable: false },
+      { name: 'position', type: 'integer', nullable: false },
+      { name: 'ingredient_type', type: 'text', nullable: false },
+      { name: 'label', type: 'text', nullable: true },
+      { name: 'share_bps', type: 'integer', nullable: true },
+      { name: 'quantity', type: 'integer', nullable: true },
+      { name: 'unit', type: 'text', nullable: true },
+    ],
+  },
+  {
+    table: 'brew_void',
+    csvFile: 'brew_void.csv',
+    primaryKey: ['op_id'],
+    columns: [
+      { name: 'op_id', type: 'text', nullable: false },
+      { name: 'correction_of', type: 'text', nullable: false },
+      { name: 'brew_session_id', type: 'text', nullable: false },
+      { name: 'occurred_at', type: 'datetime', nullable: false },
+      { name: 'device_id', type: 'text', nullable: false },
+      { name: 'reason', type: 'text', nullable: true },
+    ],
+  },
+  {
+    table: 'inventory_movement',
+    csvFile: 'inventory_movement.csv',
+    primaryKey: ['op_id'],
+    columns: [
+      { name: 'op_id', type: 'text', nullable: false },
+      { name: 'lot_id', type: 'text', nullable: false },
+      { name: 'type', type: 'text', nullable: false },
+      { name: 'quantity_grams', type: 'integer', nullable: false },
+      { name: 'occurred_at', type: 'datetime', nullable: false },
+      { name: 'brew_session_id', type: 'text', nullable: true },
+      { name: 'correction_of', type: 'text', nullable: true },
+      { name: 'device_id', type: 'text', nullable: false },
+      { name: 'note', type: 'text', nullable: true },
+    ],
+  },
+];
+
+/**
+ * Порядок DELETE при замене активных данных (LO-6): обратный
+ * топологическому — дети удаляются раньше родителей (FK RESTRICT).
+ */
+export const RESTORE_DELETE_ORDER: readonly string[] = [
+  'recipe_snapshot_ingredient',
+  'recipe_snapshot',
+  'brew_void',
+  'brew_session',
+  'recipe_ingredient',
+  'recipe',
+  'inventory_movement',
+  'coffee_lot',
+];
+
+/**
+ * Связи FK-графа схемы (002/003/004) для пре-проверки ДО применения (LO-6).
+ * ВНИМАНИЕ: recipe_snapshot.recipe_id и inventory_movement.brew_session_id
+ * — БЕЗ FK в схеме (D2 / заготовка RD-B4): в этот список НЕ входят,
+ * импортируются дословно без проверки принадлежности.
+ */
+export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
+  { childTable: 'recipe_ingredient', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
+  { childTable: 'brew_session', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
+  { childTable: 'recipe_snapshot', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
+  { childTable: 'recipe_snapshot_ingredient', childColumn: 'snapshot_id', parentTable: 'recipe_snapshot', parentColumn: 'id' },
+  { childTable: 'brew_void', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
+  { childTable: 'inventory_movement', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
+];
+
+/**
+ * Имена 7 DELETE-триггеров запрета физического удаления (002/003/004).
+ * Restore снимает их на время транзакции и восстанавливает после DELETE
+ * (LO-6: полная замена активных данных; триггеры защищают от
+ * непреднамеренного удаления, а restore — намеренная утверждённая
+ * операция владельца).
+ */
+export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
+  'recipe_no_physical_delete',
+  'brew_session_no_physical_delete',
+  'recipe_snapshot_no_physical_delete',
+  'recipe_snapshot_ingredient_no_physical_delete',
+  'brew_void_no_physical_delete',
+  'coffee_lot_no_physical_delete',
+  'inventory_movement_no_physical_delete',
+];
+
+/**
+ * Точные DDL 7 триггеров — копии текстов миграций 002/003/004
+ * (после CREATE TRIGGER IF NOT EXISTS ... END). Дублирование
+ * компенсируется тестом паритета sqlite_master (restore-parity).
+ */
+export const RESTORE_DELETE_TRIGGER_DDL: readonly string[] = [
+  'CREATE TRIGGER IF NOT EXISTS recipe_no_physical_delete'
+    + ' BEFORE DELETE ON recipe'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление recipe запрещено (§2.2); используйте tombstone — UPDATE deleted_at');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS brew_session_no_physical_delete'
+    + ' BEFORE DELETE ON brew_session'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление brew_session запрещено (B-4/B-10); используйте BREW_VOID');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS recipe_snapshot_no_physical_delete'
+    + ' BEFORE DELETE ON recipe_snapshot'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление recipe_snapshot запрещено (D1: снимок неизменяем)');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS recipe_snapshot_ingredient_no_physical_delete'
+    + ' BEFORE DELETE ON recipe_snapshot_ingredient'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление recipe_snapshot_ingredient запрещено (D1: снимок неизменяем)');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS brew_void_no_physical_delete'
+    + ' BEFORE DELETE ON brew_void'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление brew_void запрещено (B-8: отмена только новой строкой)');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS coffee_lot_no_physical_delete'
+    + ' BEFORE DELETE ON coffee_lot'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление coffee_lot запрещено (И-7/P-3); используйте tombstone deleted_at');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS inventory_movement_no_physical_delete'
+    + ' BEFORE DELETE ON inventory_movement'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'удаление inventory_movement запрещено (И-4/И-6): append-only журнал; исправление — MOVEMENT_VOID с correction_of');"
+    + ' END',
+];
