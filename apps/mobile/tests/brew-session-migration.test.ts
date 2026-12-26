@@ -12,6 +12,13 @@ import { MigrationRunner } from '../src/db/migrations/runner';
 import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
 import { NodeSqliteExecutor } from './test-utils/node-sqlite-executor';
 
+/**
+ * Реестр, ограниченный версиями ≤ 3: тесты миграции 003 фиксируют состояние
+ * v2→v3 и не должны зависеть от последующих миграций (реестр целиком,
+ * включая 004, проверяется тестами миграции 004).
+ */
+const MIGRATIONS_THROUGH_3 = BUILT_IN_MIGRATIONS.filter((m) => m.version <= 3);
+
 const BREW_SESSION_COLUMNS = [
   'id',
   'op_id',
@@ -200,8 +207,8 @@ describe('Миграция 003 (BrewSession): применение v2→v3 на 
         '2026-12-25T10:00:00.000Z', '2026-12-25T10:00:00.000Z', 1],
     );
 
-    // Шаг 3: миграция 003 поверх v2.
-    const runner3 = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
+    // Шаг 3: миграция 003 поверх v2 (реестр зафиксирован версиями ≤ 3).
+    const runner3 = new MigrationRunner(executor, MIGRATIONS_THROUGH_3);
     const result3 = await runner3.runAll();
 
     expect(result3.userVersion).toBe(3);
@@ -219,7 +226,7 @@ describe('Миграция 003 (BrewSession): применение v2→v3 на 
 
   it('созданы таблицы brew_session/recipe_snapshot/recipe_snapshot_ingredient/brew_void с ожидаемыми колонками', async () => {
     const executor = new NodeSqliteExecutor();
-    const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
+    const runner = new MigrationRunner(executor, MIGRATIONS_THROUGH_3);
     await runner.runAll();
 
     expect(await tableNames(executor)).toEqual([
@@ -257,7 +264,7 @@ describe('Миграция 003 (BrewSession): применение v2→v3 на 
 
   it('созданы триггеры запрета физического удаления на всех четырёх таблицах', async () => {
     const executor = new NodeSqliteExecutor();
-    const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
+    const runner = new MigrationRunner(executor, MIGRATIONS_THROUGH_3);
     await runner.runAll();
 
     const rows = await executor.getAllAsync<{ name: string }>(
@@ -274,7 +281,7 @@ describe('Миграция 003 (BrewSession): применение v2→v3 на 
 
   it('повторный runAll идемпотентен: user_version остаётся 3, appliedVersions пуст', async () => {
     const executor = new NodeSqliteExecutor();
-    const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
+    const runner = new MigrationRunner(executor, MIGRATIONS_THROUGH_3);
     await runner.runAll();
 
     const second = await runner.runAll();
