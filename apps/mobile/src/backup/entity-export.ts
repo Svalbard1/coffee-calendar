@@ -1,0 +1,149 @@
+/**
+ * Экспорт сущностей БД в CSV (RB-BK1, план §2.1): по одному CSV-файлу
+ * на доменную сущность (LO-2), связи между сущностями — через ID.
+ *
+ * Колонки — полный набор схемы в порядке объявления (lossless Full
+ * Backup: ни одно поле не исключается); tombstone-записи
+ * (deleted_at NOT NULL) ВКЛЮЧАЮТСЯ — фильтрация была бы продуктовым
+ * решением, вне среза.
+ *
+ * Порядок строк — детерминированный: по колонкам PRIMARY KEY ASC
+ * (составные PK — по компонентам PK по порядку). Повторная сериализация
+ * на неизменных данных даёт идентичные строки (критерий приёмки §3.2).
+ *
+ * Имена таблиц/колонок в SQL — внутренние константы (идентификаторы
+ * схемы), не пользовательские данные: подстановка в текст SQL допустима,
+ * запросы read-only, параметров у них нет.
+ */
+import type { CoffeeCalendarDatabase } from '../db/database-layer';
+import { serializeCsv } from './csv-serializer';
+import type { EntityExport } from './types';
+
+/** Дескриптор сущности резервной копии. */
+export interface BackupEntityDescriptor {
+  /** Имя CSV-файла в архиве (плоское, LO-2). */
+  readonly fileName: string;
+  /** Имя таблицы БД-источника. */
+  readonly tableName: string;
+  /** Колонки в порядке объявления схемы (заголовки CSV). */
+  readonly columns: readonly string[];
+  /** Колонки сортировки (компоненты PK по порядку), ASC. */
+  readonly orderBy: readonly string[];
+}
+
+/**
+ * Каталог сущностей Full Backup (план §2.1). Порядок файлов архива
+ * задаёт этим списком; manifest.json добавляется сборщиком отдельно
+ * (full-backup.ts) и всегда первый.
+ */
+export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
+  {
+    fileName: 'recipe.csv',
+    tableName: 'recipe',
+    columns: [
+      'id', 'name', 'method_code', 'dose_per_serving_g', 'status',
+      'created_at', 'updated_at', 'version', 'description',
+      'default_servings', 'water_ml', 'brew_time_s', 'water_temp_c',
+      'grind_size', 'method_params', 'notes', 'deleted_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    fileName: 'recipe_ingredient.csv',
+    tableName: 'recipe_ingredient',
+    columns: [
+      'recipe_id', 'position', 'ingredient_type', 'label',
+      'share_bps', 'quantity', 'unit',
+    ],
+    orderBy: ['recipe_id', 'position'],
+  },
+  {
+    fileName: 'brew_session.csv',
+    tableName: 'brew_session',
+    columns: [
+      'id', 'op_id', 'recipe_id', 'method_code', 'servings_count',
+      'total_dose', 'occurred_at', 'created_at', 'device_id', 'rating',
+      'notes', 'photo_ref', 'actual_brew_time_s', 'actual_yield_g',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    fileName: 'recipe_snapshot.csv',
+    tableName: 'recipe_snapshot',
+    columns: [
+      'id', 'brew_session_id', 'recipe_id', 'recipe_version', 'name',
+      'method_code', 'method_display_name', 'dose_per_serving_g',
+      'water_ml', 'brew_time_s', 'water_temp_c', 'grind_size',
+      'method_params', 'description', 'notes', 'created_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    fileName: 'recipe_snapshot_ingredient.csv',
+    tableName: 'recipe_snapshot_ingredient',
+    columns: [
+      'snapshot_id', 'position', 'ingredient_type', 'label',
+      'share_bps', 'quantity', 'unit',
+    ],
+    orderBy: ['snapshot_id', 'position'],
+  },
+  {
+    fileName: 'brew_void.csv',
+    tableName: 'brew_void',
+    columns: [
+      'op_id', 'correction_of', 'brew_session_id', 'occurred_at',
+      'device_id', 'reason',
+    ],
+    orderBy: ['op_id'],
+  },
+  {
+    fileName: 'coffee_lot.csv',
+    tableName: 'coffee_lot',
+    columns: [
+      'id', 'name', 'purchase_weight_g', 'purchase_price', 'discount',
+      'shipping', 'currency', 'purchased_at', 'version', 'updated_at',
+      'deleted_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    fileName: 'inventory_movement.csv',
+    tableName: 'inventory_movement',
+    columns: [
+      'op_id', 'lot_id', 'type', 'quantity_grams', 'occurred_at',
+      'brew_session_id', 'correction_of', 'device_id', 'note',
+    ],
+    orderBy: ['op_id'],
+  },
+];
+
+/** Экспортирует одну сущность в CSV (детерминированный порядок строк). */
+export async function exportEntity(
+  db: CoffeeCalendarDatabase,
+  descriptor: BackupEntityDescriptor,
+): Promise<EntityExport> {
+  const columns = descriptor.columns.join(', ');
+  const orderBy = descriptor.orderBy.map((column) => `${column} ASC`).join(', ');
+  const sql = `SELECT ${columns} FROM ${descriptor.tableName} ORDER BY ${orderBy}`;
+  const rows = await db.getAll<Record<string, unknown>>(sql);
+  const values = rows.map((row) => descriptor.columns.map((column) => row[column]));
+  return {
+    fileName: descriptor.fileName,
+    csv: serializeCsv(descriptor.columns, values),
+  };
+}
+
+/**
+ * Экспортирует все сущности Full Backup в детерминированном порядке
+ * каталога BACKUP_ENTITIES. Пустые таблицы допустимы: CSV содержит
+ * только строку заголовков.
+ */
+export async function exportAllEntities(
+  db: CoffeeCalendarDatabase,
+): Promise<EntityExport[]> {
+  const result: EntityExport[] = [];
+  for (const descriptor of BACKUP_ENTITIES) {
+    result.push(await exportEntity(db, descriptor));
+  }
+  return result;
+}
