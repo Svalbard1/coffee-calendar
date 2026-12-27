@@ -34,6 +34,9 @@ backups/
 *.backup
 *.bak
 export/
+# Исключение: модуль User Export (apps/mobile/src/export/) — это код,
+# а не каталог артефактов экспорта пользователя.
+!apps/mobile/src/export/
 
 # === Пользовательские данные ===
 user-data/
