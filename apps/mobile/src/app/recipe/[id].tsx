@@ -4,7 +4,8 @@
  * Чтение — RecipeRepository.getById через стор (tombstone исключён:
  * удалённый рецепт → «не найден»). Действия: архивирование/восстановление,
  * копирование, удаление (tombstone, с подтверждением). Правка атрибутов
- * и состава в этот срез не включена (отложена владельцем 2026-12-29).
+ * и состава добавлена в RB-UI2 (кнопка «Править», только ACTIVE — Q1-a
+ * решения владельца 2026-12-29): переход на экран /recipe/edit/:id.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -155,6 +156,13 @@ export default function RecipeDetailScreen() {
         </Text>
 
         <View style={styles.actions}>
+          {!archived && (
+            <Button
+              label="Править"
+              variant="secondary"
+              onPress={() => router.push(`/recipe/edit/${detailId}`)}
+            />
+          )}
           {archived ? (
             <Button label="Восстановить" onPress={() => void runAction(() => restore(detail.id))} />
           ) : (

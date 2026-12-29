@@ -16,6 +16,7 @@
 import { create } from 'zustand';
 
 import { RecipeValidationError } from '../domain/recipe/validation';
+import type { RecipeUpdateChanges } from '../domain/recipe/recipe-lifecycle';
 import type { NewRecipeInput, Recipe, RecipeStatus } from '../domain/recipe/types';
 import { RecipeRepositoryError } from '../repositories/recipe-repository';
 import type { RecipeRepository } from '../repositories/recipe-repository';
@@ -34,6 +35,8 @@ export interface RecipesStoreState {
   loadList(): Promise<void>;
   setFilter(filter: RecipeStatus): Promise<void>;
   create(input: NewRecipeInput): Promise<boolean>;
+  /** Правка рецепта (§2.6, RB-UI2): атрибуты и/или состав; version + 1 — зона домена. */
+  update(id: string, changes: RecipeUpdateChanges): Promise<boolean>;
   archive(id: string): Promise<boolean>;
   restore(id: string): Promise<boolean>;
   copy(id: string): Promise<boolean>;
@@ -90,6 +93,18 @@ export function createRecipesStore(recipeRepo: RecipeRepository) {
       set({ error: null });
       try {
         await recipeRepo.create(input);
+        await get().loadList();
+        return true;
+      } catch (error) {
+        set({ error: describeError(error) });
+        return false;
+      }
+    },
+
+    async update(id, changes) {
+      set({ error: null });
+      try {
+        await recipeRepo.update(id, changes);
         await get().loadList();
         return true;
       } catch (error) {

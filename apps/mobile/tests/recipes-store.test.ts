@@ -4,8 +4,8 @@
  * Стор тестируется поверх полного стека Database Layer + RecipeRepository
  * на реальном SQLite (node:sqlite) — тот же подход, что и в
  * recipe-repository.test.ts. Проверяются: состояние по умолчанию, фильтр
- * списка, мутации через репозиторий (создание/архив/восстановление/копия/
- * tombstone), детали и маппинг ошибок в безопасные сообщения.
+ * списка, мутации через репозиторий (создание/правка/архив/восстановление/
+ * копия/tombstone), детали и маппинг ошибок в безопасные сообщения.
  *
  * UI-компоненты (primitives, экраны) в этих тестах не рендерятся:
  * компонентные тесты требуют react-test-renderer/@testing-library —
@@ -212,5 +212,146 @@ describe('recipes-store (RB-UI1)', () => {
 
     expect(describeError(new Error('secret details'))).toBe('Непредвиденная ошибка; повторите попытку.');
     expect(describeError('string')).toBe('Непредвиденная ошибка; повторите попытку.');
+  });
+});
+
+/**
+ * Экшен update (RB-UI2): обвязка стора над RecipeRepository.update.
+ * Минимальный состав из брифа §9.2 + случай отсутствующего id.
+ */
+describe('recipes-store update (RB-UI2)', () => {
+  it('успешная правка атрибутов: version + 1, обновлённые поля, список перезагружен', async () => {
+    const { repo, store } = await createTestContext();
+    await store.getState().create(makeInput({ name: 'До правки', description: 'было' }));
+    const id = store.getState().recipes[0].id;
+
+    const ok = await store.getState().update(id, {
+      attributes: { name: 'После правки', water_ml: 250, description: 'стало' },
+    });
+
+    expect(ok).toBe(true);
+    const state = store.getState();
+    expect(state.error).toBeNull();
+    const updated = state.recipes.find((recipe) => recipe.id === id);
+    expect(updated?.name).toBe('После правки');
+    expect(updated?.water_ml).toBe(250);
+    expect(updated?.description).toBe('стало');
+    expect(updated?.version).toBe(2);
+    const fromRepo = await repo.getById(id);
+    expect(fromRepo?.version).toBe(2);
+  });
+
+  it('замена состава: ингредиенты заменены полностью, Σ share_bps валидируется', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(makeInput());
+
+    // Валидный состав: COFFEE 10000 bps (100% дозы, Σ = 10000 по Р-3) +
+    // MILK как добавка (quantity, в Σ не участвует, §2.4).
+    const ok = await store.getState().update(created.id, {
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 10000, position: 1 },
+        { ingredient_type: 'MILK', quantity: 100, unit: 'ML', position: 2 },
+      ],
+    });
+    expect(ok).toBe(true);
+    const updated = await repo.getById(created.id);
+    expect(updated?.ingredients).toHaveLength(2);
+    expect(updated?.version).toBe(2);
+
+    // Неверная Σ COFFEE (7000 + 2000 = 9000 ≠ 10000) → отказ; состав не
+    // изменился (валидация до замены, транзакция откатана).
+    const bad = await store.getState().update(created.id, {
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 7000, position: 1 },
+        { ingredient_type: 'COFFEE', share_bps: 2000, position: 2 },
+      ],
+    });
+    expect(bad).toBe(false);
+    expect(store.getState().error).toContain('COFFEE_SHARE_SUM_INVALID');
+    const unchanged = await repo.getById(created.id);
+    expect(unchanged?.ingredients).toHaveLength(2);
+    expect(unchanged?.ingredients[0]?.share_bps).toBe(10000);
+    expect(unchanged?.version).toBe(2);
+  });
+
+  it('no-op: пустые changes не меняют version и updated_at', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(makeInput());
+    const before = await repo.getById(created.id);
+
+    expect(await store.getState().update(created.id, {})).toBe(true);
+    expect(await store.getState().update(created.id, { attributes: {} })).toBe(true);
+
+    const after = await repo.getById(created.id);
+    expect(after?.version).toBe(before?.version);
+    expect(after?.updated_at).toBe(before?.updated_at);
+    expect(store.getState().error).toBeNull();
+  });
+
+  it('tombstone-рецепт: RECIPE_ALREADY_DELETED, безопасное сообщение', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(makeInput());
+    await repo.delete(created.id);
+
+    const ok = await store.getState().update(created.id, { attributes: { name: 'Новое' } });
+    expect(ok).toBe(false);
+    expect(store.getState().error).toMatch(/^RECIPE_ALREADY_DELETED: /);
+    expect(store.getState().error).toContain('tombstone');
+  });
+
+  it('очистка обязательного поля (name: null): RECIPE_NAME_EMPTY', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(makeInput());
+
+    // Тип не допускает null у обязательных полей (§2.3), но домен защищает
+    // и JS-вызов (приведение в applyRecipeUpdate) — имитируем некорректный
+    // вызов через unknown-приведение, без any.
+    const ok = await store.getState().update(created.id, {
+      attributes: { name: null as unknown as string },
+    });
+    expect(ok).toBe(false);
+    expect(store.getState().error).toContain('RECIPE_NAME_EMPTY');
+    const unchanged = await repo.getById(created.id);
+    expect(unchanged?.name).toBe(created.name);
+    expect(unchanged?.version).toBe(1);
+  });
+
+  it('очистка необязательного поля (description: null): разрешено', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(makeInput({ description: 'описание' }));
+
+    const ok = await store.getState().update(created.id, { attributes: { description: null } });
+    expect(ok).toBe(true);
+    const updated = await repo.getById(created.id);
+    expect(updated?.description).toBeUndefined();
+    expect(updated?.version).toBe(2);
+  });
+
+  it('смена method_code с несовместимыми method_params: отказ (дескриптор нового метода)', async () => {
+    const { repo, store } = await createTestContext();
+    const created = await repo.create(
+      makeInput({ method_code: 'brew_method_espresso', method_params: { yield_g: 15 } }),
+    );
+
+    // method_code сменён на v60, а method_params (yield_g) оставлены как есть:
+    // дескриптор v60 этот параметр не описывает → METHOD_PARAMS_INVALID.
+    const ok = await store.getState().update(created.id, {
+      attributes: { method_code: 'brew_method_v60' },
+    });
+    expect(ok).toBe(false);
+    expect(store.getState().error).toContain('METHOD_PARAMS_INVALID');
+    const unchanged = await repo.getById(created.id);
+    expect(unchanged?.method_code).toBe('brew_method_espresso');
+    expect(unchanged?.version).toBe(1);
+  });
+
+  it('отсутствующий id: RECIPE_NOT_FOUND, список не меняется', async () => {
+    const { store } = await createTestContext();
+    await store.getState().create(makeInput({ name: 'Единственный' }));
+
+    const ok = await store.getState().update('no-such-id', { attributes: { name: 'X' } });
+    expect(ok).toBe(false);
+    expect(store.getState().error).toContain('RECIPE_NOT_FOUND');
+    expect(store.getState().recipes).toHaveLength(1);
   });
 });

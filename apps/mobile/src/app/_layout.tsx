@@ -4,7 +4,7 @@
  *
  * - инициализация БД запускается один раз при старте приложения
  *   (Stage 4.1 §6.7); fail-closed гейт живёт в маршруте index;
- * - Stack-навигация: список рецептов, форма создания, детали, состояние;
+ * - Stack-навигация: список рецептов, форма создания, детали, правка, состояние;
  * - SafeAreaProvider обязателен для react-native-safe-area-context.
  */
 import { Stack } from 'expo-router';
@@ -35,6 +35,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" options={{ title: 'Рецепты' }} />
         <Stack.Screen name="recipe/new" options={{ title: 'Новый рецепт' }} />
         <Stack.Screen name="recipe/[id]" options={{ title: 'Рецепт' }} />
+        <Stack.Screen name="recipe/edit/[id]" options={{ title: 'Правка рецепта' }} />
         <Stack.Screen name="status" options={{ title: 'Состояние' }} />
       </Stack>
       <StatusBar style="auto" />
