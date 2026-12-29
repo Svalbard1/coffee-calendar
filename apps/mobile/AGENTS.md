@@ -25,7 +25,7 @@ Run lint and typecheck before declaring any task done.
 
 ## Navigation & Routing
 
-Navigation is not selected in the approved project baseline (TB-8: Open / not selected). Do not add Expo Router, another navigation library, or route structure until the product owner selects one. Generic Expo Router guidance does not apply to this project yet.
+Navigation is selected in the approved project baseline (TB-8, owner decision 2026-12-29, `docs/decisions/OWNER_DECISIONS.md` Part 14): `expo-router` for routing, `zustand` for state management, React Native primitives + a minimal own theme module (`src/ui/theme.ts`, `src/ui/primitives.tsx`) for UI. Routes live in `apps/mobile/src/app/` (expo-router file-based routing; entry point `index.ts` → `expo-router/entry`). Do not add alternative navigation libraries, state-management libraries, or third-party UI kits — they are not part of the approved stack. Generic Expo Router guidance applies, but version-pinned to the installed `expo-router` (~58.x, SDK 58).
 
 ## EAS build and submit
 
