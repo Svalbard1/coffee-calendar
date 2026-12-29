@@ -455,3 +455,103 @@ describe('InventoryRepository.voidMovement (§1.4.4/§1.8, Б-12)', () => {
     );
   });
 });
+
+/**
+ * RB-UI3 (additive): композитное создание партии с MOVEMENT_PURCHASE
+ * (Q1=(a), И-2) и tombstone-выборка списка удалённых партий (И-7).
+ * Существующие тесты выше не изменяются.
+ */
+describe('InventoryRepository.createLotWithPurchase (RB-UI3, Q1=(a))', () => {
+  it('одна транзакция: партия + MOVEMENT_PURCHASE из purchase-фактов', async () => {
+    const { db, repo } = await createTestRepo();
+    const result = await repo.createLotWithPurchase({
+      lot: makeLotInput({ purchase_weight_g: 250 }),
+      deviceId: DEVICE_ID,
+    });
+
+    expect(result.lot.purchase_weight_g).toBe(250);
+    expect(await countRows(db, 'coffee_lot')).toBe(1);
+    expect(await countRows(db, 'inventory_movement')).toBe(1);
+
+    const movements = await repo.listMovements(result.lot.id);
+    expect(movements).toHaveLength(1);
+    const purchase = movements[0];
+    expect(purchase.type).toBe('MOVEMENT_PURCHASE');
+    expect(purchase.quantity_grams).toBe(250);
+    expect(purchase.occurred_at).toBe(NOW_ISO);
+    expect(purchase.device_id).toBe(DEVICE_ID);
+    expect(purchase.brew_session_id).toBeNull();
+    expect(purchase.correction_of).toBeNull();
+    expect(purchase.note).toBeNull();
+    expect(UUID_V7_RE.test(purchase.op_id)).toBe(true);
+    // Остаток открытой партии = PURCHASE (И-1).
+    expect(await repo.getBalance(result.lot.id)).toBe(250);
+  });
+
+  it('И-2: сбой записи движения откатывает партию целиком', async () => {
+    const secureStore = new FakeSecureStore();
+    const keyProvider = new SecureStoreKeyProvider(secureStore, new FakeCsprng());
+    const db = new CoffeeCalendarDatabase({
+      databaseName: 'inventory-fail.db',
+      keyProvider,
+      migrations: BUILT_IN_MIGRATIONS,
+      // Cipher-пробы обслуживает ScriptedExecutor; FailOnSqlExecutor ловит
+      // реальный INSERT движения внутри композитной транзакции.
+      createExecutor: async () => new ScriptedExecutor(
+        new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO inventory_movement', 1),
+        { cipherVersion: '4.5.7', probes: ['readable', 'readable'] },
+      ),
+      lockTimeoutMs: 1000,
+    });
+    await db.initialize();
+    const repo = new InventoryRepository({
+      db,
+      randomSource: new FakeCsprng(),
+      nowIso: () => NOW_ISO,
+    });
+
+    await expect(
+      repo.createLotWithPurchase({ lot: makeLotInput(), deviceId: DEVICE_ID }),
+    ).rejects.toThrow(/deliberate failure/);
+    // Ни партия, ни движение не остаются (И-2).
+    expect(await countRows(db, 'coffee_lot')).toBe(0);
+    expect(await countRows(db, 'inventory_movement')).toBe(0);
+  });
+
+  it('доменная ошибка входа — валидация до записи, ничего не создаётся', async () => {
+    const { db, repo } = await createTestRepo();
+    await expectValidationCode(
+      repo.createLotWithPurchase({
+        lot: makeLotInput({ purchase_weight_g: 0 }),
+        deviceId: DEVICE_ID,
+      }),
+      'LOT_WEIGHT_INVALID',
+    );
+    expect(await countRows(db, 'coffee_lot')).toBe(0);
+    expect(await countRows(db, 'inventory_movement')).toBe(0);
+  });
+});
+
+describe('InventoryRepository.listDeletedLots (RB-UI3, И-7)', () => {
+  it('возвращает tombstone (deleted_at DESC, id ASC), активные исключены', async () => {
+    const { repo } = await createTestRepo();
+    const first = await repo.createLot(makeLotInput({ name: 'Первая' }));
+    const second = await repo.createLot(makeLotInput({ name: 'Вторая' }));
+    await repo.createLot(makeLotInput({ name: 'Третья' }));
+    // nowIso заморожена: deleted_at совпадает → сортировка по id ASC.
+    await repo.deleteLot(second.id);
+    await repo.deleteLot(first.id);
+
+    const deleted = await repo.listDeletedLots();
+    expect(deleted.map((lot) => lot.id)).toEqual([first.id, second.id]);
+    for (const lot of deleted) {
+      expect(lot.deleted_at).not.toBeNull();
+    }
+  });
+
+  it('пустой список, когда tombstone нет', async () => {
+    const { repo } = await createTestRepo();
+    await repo.createLot(makeLotInput());
+    expect(await repo.listDeletedLots()).toEqual([]);
+  });
+});

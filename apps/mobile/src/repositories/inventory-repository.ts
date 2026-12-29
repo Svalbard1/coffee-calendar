@@ -66,6 +66,24 @@ export interface InventoryRepositoryOptions {
   readonly nowIso?: () => string;
 }
 
+/**
+ * Вход атомарного создания партии + движения MOVEMENT_PURCHASE (RB-UI3,
+ * Q1=(a)): purchase-факты партии и device_id движения. op_id PURCHASE-движения
+ * генерируется ровно один раз внутри метода (Б-12); повторный вызов
+ * создаёт новую партию и новое движение (идемпотентность на уровне
+ * op_id movements обеспечивает recordMovement, не этот метод).
+ */
+export interface NewLotWithPurchaseInput {
+  readonly lot: NewCoffeeLotInput;
+  readonly deviceId: string;
+}
+
+/** Результат атомарного создания партии + MOVEMENT_PURCHASE (RB-UI3). */
+export interface CreatedLotWithPurchase {
+  readonly lot: CoffeeLot;
+  readonly movement: InventoryMovement;
+}
+
 const SELECT_LOT_COLUMNS =
   'id, name, purchase_weight_g, purchase_price, discount, shipping, currency,'
   + ' purchased_at, version, updated_at, deleted_at';
@@ -76,6 +94,10 @@ const SELECT_LOT_BY_ID_SQL =
 const SELECT_LOT_ACTIVE_SQL =
   `SELECT ${SELECT_LOT_COLUMNS} FROM coffee_lot WHERE deleted_at IS NULL`
   + ' ORDER BY purchased_at DESC, id ASC';
+
+const SELECT_LOT_DELETED_SQL =
+  `SELECT ${SELECT_LOT_COLUMNS} FROM coffee_lot WHERE deleted_at IS NOT NULL`
+  + ' ORDER BY deleted_at DESC, id ASC';
 
 const INSERT_LOT_SQL =
   'INSERT INTO coffee_lot'
@@ -234,6 +256,40 @@ export class InventoryRepository {
     return lot;
   }
 
+  /**
+   * Атомарное создание партии + первого движения MOVEMENT_PURCHASE
+   * (RB-UI3, Q1=(a)): одна транзакция db.transaction(); op_id PURCHASE-движения
+   * генерируется ровно один раз внутри метода (Б-12); occurred_at =
+   * lot.purchased_at (время события покупки), количество = purchase_weight_g.
+   * При сбое — полный откат: ни партия, ни движение не остаются
+   * (И-2: журнал и партия создаются как единое целое).
+   */
+  async createLotWithPurchase(input: NewLotWithPurchaseInput): Promise<CreatedLotWithPurchase> {
+    const lot = createCoffeeLot(input.lot, {
+      lotId: await generateUuidV7(this.randomSource),
+      nowIso: this.nowIso(),
+    });
+    const opId = await generateUuidV7(this.randomSource);
+    const movement = createInventoryMovement(
+      {
+        lot_id: lot.id,
+        type: 'MOVEMENT_PURCHASE',
+        quantity_grams: lot.purchase_weight_g,
+        occurred_at: lot.purchased_at,
+        device_id: input.deviceId,
+        op_id: opId,
+      },
+      { opId },
+    );
+
+    await this.db.transaction(async (scope) => {
+      await scope.runAsync(INSERT_LOT_SQL, lotInsertParams(lot));
+      await scope.runAsync(INSERT_MOVEMENT_SQL, movementInsertParams(movement));
+    });
+
+    return { lot, movement };
+  }
+
   /** Чтение партии по id (включая tombstone — И-7). LOT_NOT_FOUND, если нет. */
   async getLot(id: string): Promise<CoffeeLot> {
     const row = await this.db.getFirst<CoffeeLotRow>(SELECT_LOT_BY_ID_SQL, [id]);
@@ -249,6 +305,16 @@ export class InventoryRepository {
    */
   async listLots(): Promise<CoffeeLot[]> {
     const rows = await this.db.getAll<CoffeeLotRow>(SELECT_LOT_ACTIVE_SQL);
+    return rows.map(rowToCoffeeLot);
+  }
+
+  /**
+   * Список tombstone-партий (deleted_at IS NOT NULL), свежие сверху
+   * (deleted_at DESC, id ASC). Read-only: tombstone сохраняет purchase-факты
+   * и журнал движений (И-7).
+   */
+  async listDeletedLots(): Promise<CoffeeLot[]> {
+    const rows = await this.db.getAll<CoffeeLotRow>(SELECT_LOT_DELETED_SQL);
     return rows.map(rowToCoffeeLot);
   }
 

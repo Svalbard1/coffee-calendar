@@ -36,6 +36,9 @@ export default function RootLayout() {
         <Stack.Screen name="recipe/new" options={{ title: 'Новый рецепт' }} />
         <Stack.Screen name="recipe/[id]" options={{ title: 'Рецепт' }} />
         <Stack.Screen name="recipe/edit/[id]" options={{ title: 'Правка рецепта' }} />
+        <Stack.Screen name="inventory/index" options={{ title: 'Партии кофе' }} />
+        <Stack.Screen name="inventory/new" options={{ title: 'Новая партия' }} />
+        <Stack.Screen name="inventory/[id]" options={{ title: 'Партия кофе' }} />
         <Stack.Screen name="status" options={{ title: 'Состояние' }} />
       </Stack>
       <StatusBar style="auto" />

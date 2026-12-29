@@ -77,6 +77,7 @@ function RecipesList() {
           <Text style={typography.caption}>{loading ? 'Загрузка...' : `${recipes.length} шт.`}</Text>
         </View>
         <View style={styles.headerActions}>
+          <Button label="Партии кофе" variant="secondary" onPress={() => router.push('/inventory')} />
           <Button label="+ Новый" onPress={() => router.push('/recipe/new')} />
           <Pressable
             accessibilityRole="button"
