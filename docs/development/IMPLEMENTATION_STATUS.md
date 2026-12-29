@@ -23,8 +23,8 @@
 
 - Repository: `Svalbard1/coffee-calendar` (origin: https://github.com/Svalbard1/coffee-calendar.git)
 - Branch: `main`
-- HEAD: `8e0e682` (`feat: add first UI slice — Recipes screen (RB-UI1)`, 17 файлов, +2606/−279); перед ним `0256a80` (docs closeout RB-UE1), `55d5fc3`, `0497167`, `d3412f6`, `cebd520`.
-- Публикация: `0256a80` и ранее — в `origin/main` (push 2026-12-29); feat-коммит RB-UI1 `8e0e682` и docs-коммит closeout — push после docs-коммита.
+- HEAD: см. `git log`; closeout-коммиты RB-UI1: `8e0e682` (`feat: add first UI slice — Recipes screen (RB-UI1)`, 17 файлов, +2606/−279), `cad5a32` (`docs: record owner approvals for TB-8/RB-UI1 (Part 14) and RB-UI1 closeout`) + маркерный commit публикации (этот файл). Перед ними `0256a80` (docs closeout RB-UE1), `55d5fc3`, `0497167`, `d3412f6`, `cebd520`.
+- Публикация: `0256a80..cad5a32` (`8e0e682` feat RB-UI1, `cad5a32` docs closeout RB-UI1) — опубликовано в `origin/main` 2026-12-29; маркерный commit публикации — этот файл, push в составе текущего closeout.
 - Stage 4.1, Recipe local data layer (002), BrewSession data layer (003), Inventory data layer (004), Full Backup (RB-BK1), Full Restore (RB-BK2), User Export (RB-UE1), Recipe UI-срез (RB-UI1) и документационные closeout'ы закоммичены.
 
 Это снимок на 2026-12-29, не замена свежему `git status`. На старте следующей задачи Hermes обязан заново проверить фактические branch/HEAD/status/remotes.
