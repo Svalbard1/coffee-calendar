@@ -1,2 +1,11 @@
 packages:
   - 'apps/*'
+
+# Build-скрипты, одобренные для нативной сборки (pnpm >= 10 policy).
+# @parcel/watcher — transitive-зависимость jest-haste-map (file watching);
+# без нативных биндингов watcher деградирует до JS-реализации.
+allowBuilds:
+  '@parcel/watcher': true
+
+patchedDependencies:
+  expo-modules-core@58.2.4: patches/expo-modules-core@58.2.4.patch

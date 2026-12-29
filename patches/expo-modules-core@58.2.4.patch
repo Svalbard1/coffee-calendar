@@ -1,0 +1,20 @@
+diff --git a/android/cmake/worklets.cmake b/android/cmake/worklets.cmake
+index 10315546a3317129de16ed2127485fa674a5c465..0f3d29d4ce6a6f49b4999fee81160fe9449e513f 100644
+--- a/android/cmake/worklets.cmake
++++ b/android/cmake/worklets.cmake
+@@ -16,6 +16,15 @@ use_expo_common(expo-modules-worklets)
+ 
+ use_expo_pch(expo-modules-worklets)
+ 
++# Upstream fix (expo/expo#54332): react-native-worklets >= 0.15 requires
++# WORKLETS_STABLE_API_TARGET to be defined by consumers of its C++ API.
++# Value 0.14.0 matches the adapter's actual API usage.
++target_compile_definitions(
++  expo-modules-worklets
++  PRIVATE
++  "WORKLETS_STABLE_API_TARGET=\"0.14.0\""
++)
++
+ target_include_directories(
+   expo-modules-worklets
+   PRIVATE
