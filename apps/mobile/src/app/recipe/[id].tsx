@@ -6,16 +6,20 @@
  * копирование, удаление (tombstone, с подтверждением). Правка атрибутов
  * и состава добавлена в RB-UI2 (кнопка «Править», только ACTIVE — Q1-a
  * решения владельца 2026-12-29): переход на экран /recipe/edit/:id.
+ * Секция «Оборудование» добавлена в RB-EQ2: список активных связей
+ * (EQ-15), inline-добавление только активного оборудования, снятие
+ * связи; tombstone-оборудование помечается бейджем «УДАЛЕНО».
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { getEquipmentType } from '../../domain/equipment/type-catalog';
 import { getBrewMethod } from '../../domain/recipe/method-catalog';
 import type { Recipe, RecipeIngredient } from '../../domain/recipe/types';
-import { useRecipesStore } from '../../state/app-stores';
-import { Badge, Button, ErrorBanner, Screen } from '../../ui/primitives';
-import { colors, spacing, typography } from '../../ui/theme';
+import { useEquipmentStore, useRecipesStore } from '../../state/app-stores';
+import { Badge, Button, Chip, ErrorBanner, Screen } from '../../ui/primitives';
+import { colors, radii, spacing, typography } from '../../ui/theme';
 
 const GRIND_LABELS: Record<string, string> = {
   FINE: 'Тонкий',
@@ -54,6 +58,14 @@ export default function RecipeDetailScreen() {
   const restore = useRecipesStore((state) => state.restore);
   const copy = useRecipesStore((state) => state.copy);
   const remove = useRecipesStore((state) => state.remove);
+  // RB-EQ2: секция «Оборудование» — связи рецепта (EQ-15) + активное
+  // оборудование для inline-добавления.
+  const equipmentLinks = useEquipmentStore((state) => state.recipeLinks);
+  const loadRecipeLinks = useEquipmentStore((state) => state.loadRecipeLinks);
+  const linkEquipment = useEquipmentStore((state) => state.link);
+  const unlinkEquipment = useEquipmentStore((state) => state.unlink);
+  const equipmentList = useEquipmentStore((state) => state.equipment);
+  const loadEquipmentList = useEquipmentStore((state) => state.loadList);
 
   const [loaded, setLoaded] = useState(false);
 
@@ -66,6 +78,12 @@ export default function RecipeDetailScreen() {
       active = false;
     };
   }, [id, loadDetail]);
+
+  // RB-EQ2: загрузка связей (EQ-15) и списка оборудования при входе.
+  useEffect(() => {
+    void loadRecipeLinks(id);
+    void loadEquipmentList();
+  }, [id, loadRecipeLinks, loadEquipmentList]);
 
   if (!loaded) {
     return (
@@ -93,6 +111,14 @@ export default function RecipeDetailScreen() {
   // id фиксируется в теле компонента после null-гейта: в замыканиях
   // сужение TypeScript не сохраняет.
   const detailId = detail.id;
+  // Inline-добавление: только активное оборудование, ещё не связанное
+  // (EQ-13: уникальная активная пара recipe+equipment).
+  const linkedIds = new Set(
+    (equipmentLinks ?? []).map((view) => view.link.equipment_id),
+  );
+  const availableEquipment = equipmentList.filter(
+    (item) => item.deleted_at === null && !linkedIds.has(item.id),
+  );
 
   async function runAction(action: () => Promise<boolean>) {
     const ok = await action();
@@ -151,6 +177,43 @@ export default function RecipeDetailScreen() {
           </Text>
         ))}
 
+        <Text style={[typography.label, styles.section]}>ОБОРУДОВАНИЕ</Text>
+        {equipmentLinks === null && (
+          <Text style={typography.caption}>Загрузка...</Text>
+        )}
+        {equipmentLinks !== null && equipmentLinks.length === 0 && (
+          <Text style={typography.caption}>Оборудование не привязано.</Text>
+        )}
+        {equipmentLinks?.map((view) => (
+          <View key={view.link.id} style={styles.linkRow}>
+            <View style={styles.linkMain}>
+              <Text style={typography.body}>{view.equipment.name}</Text>
+              <Text style={typography.caption}>
+                {getEquipmentType(view.equipment.type_code)?.display_name ??
+                  view.equipment.type_code}
+              </Text>
+            </View>
+            {view.equipmentDeleted && <Badge label="УДАЛЕНО" archived />}
+            <Button
+              label="Снять"
+              variant="secondary"
+              onPress={() => void unlinkEquipment(view.link.id)}
+            />
+          </View>
+        ))}
+        {!archived && availableEquipment.length > 0 && (
+          <View style={styles.filterRow}>
+            {availableEquipment.map((item) => (
+              <Chip
+                key={item.id}
+                label={`+ ${item.name}`}
+                selected={false}
+                onPress={() => void linkEquipment(detailId, item.id)}
+              />
+            ))}
+          </View>
+        )}
+
         <Text style={[typography.caption, styles.section]}>
           Версия {detail.version} · создан {detail.created_at} · обновлён {detail.updated_at}
         </Text>
@@ -185,4 +248,17 @@ const styles = StyleSheet.create({
   row: { marginBottom: spacing.sm },
   actions: { marginTop: spacing.xl, gap: spacing.sm },
   mt: { marginTop: spacing.md },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  linkMain: { flex: 1, marginRight: spacing.md },
 });

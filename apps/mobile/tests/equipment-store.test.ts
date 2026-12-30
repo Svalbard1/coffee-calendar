@@ -151,6 +151,45 @@ describe('equipment-store — loadList / create / update / tombstone', () => {
   });
 });
 
+describe('equipment-store — deletedEquipment / showDeleted / clearError (RB-EQ2)', () => {
+  it('showDeleted=false: tombstone не загружается (deletedEquipment = [])', async () => {
+    const { store, equipmentRepo } = await createTestContext();
+    const equipment = await equipmentRepo.createEquipment(makeInput({ name: 'Удалённая' }));
+    await equipmentRepo.tombstoneEquipment(equipment.id);
+
+    await store.getState().loadList();
+    expect(store.getState().showDeleted).toBe(false);
+    expect(store.getState().equipment).toHaveLength(0);
+    expect(store.getState().deletedEquipment).toEqual([]);
+  });
+
+  it('setShowDeleted(true): tombstone виден; setShowDeleted(false): скрыт', async () => {
+    const { store, equipmentRepo } = await createTestContext();
+    const equipment = await equipmentRepo.createEquipment(makeInput({ name: 'Удалённая' }));
+    await equipmentRepo.tombstoneEquipment(equipment.id);
+
+    await store.getState().setShowDeleted(true);
+    let state = store.getState();
+    expect(state.showDeleted).toBe(true);
+    expect(state.equipment).toHaveLength(0);
+    expect(state.deletedEquipment).toHaveLength(1);
+    expect(state.deletedEquipment[0]?.deleted_at).not.toBeNull();
+
+    await store.getState().setShowDeleted(false);
+    state = store.getState();
+    expect(state.showDeleted).toBe(false);
+    expect(state.deletedEquipment).toEqual([]);
+  });
+
+  it('clearError: сбрасывает ошибку в null', async () => {
+    const { store } = await createTestContext();
+    await store.getState().create(makeInput({ type_code: 'custom_type' as never }));
+    expect(store.getState().error).toContain('EQUIPMENT_TYPE_CODE_INVALID');
+    store.getState().clearError();
+    expect(store.getState().error).toBeNull();
+  });
+});
+
 describe('equipment-store — связи рецепта (EQ-6/EQ-13/EQ-15)', () => {
   it('loadRecipeLinks: список связей загружен, recipeLinksId установлен', async () => {
     const { store, equipmentRepo, recipeEquipmentRepo } = await createTestContext();

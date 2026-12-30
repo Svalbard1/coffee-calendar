@@ -80,6 +80,7 @@ function RecipesList() {
           <Button label="Партии кофе" variant="secondary" onPress={() => router.push('/inventory')} />
           <Button label="Приготовления" variant="secondary" onPress={() => router.push('/brew')} />
           <Button label="Данные" variant="secondary" onPress={() => router.push('/data')} />
+          <Button label="Оборудование" variant="secondary" onPress={() => router.push('/equipment')} />
           <Button label="+ Новый" onPress={() => router.push('/recipe/new')} />
           <Pressable
             accessibilityRole="button"
@@ -147,10 +148,11 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     marginBottom: spacing.md,
   },
-  // Перенос строк разрешён: на узком viewport (360 px) четыре контрола
-  // («Партии кофе», «Приготовления», «+ Новый», «i») остаются доступными
-  // (F-1); порядок контролов сохраняется, justifyContent: 'flex-end'
-  // выравнивает перенесённые строки по правому краю.
+  // Перенос строк разрешён: на узком viewport (360 px) все контролы
+  // («Партии кофе», «Приготовления», «Данные», «Оборудование»,
+  // «+ Новый», «i») остаются доступными (F-1); порядок контролов
+  // сохраняется, justifyContent: 'flex-end' выравнивает перенесённые
+  // строки по правому краю.
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',

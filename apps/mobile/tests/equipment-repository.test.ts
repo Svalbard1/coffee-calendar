@@ -279,6 +279,26 @@ describe('EquipmentRepository: выборки', () => {
     expect(list.map((item) => item.name)).toEqual(['Z machine', 'A grinder', 'B grinder']);
     expect(list.every((item) => item.deleted_at === null)).toBe(true);
   });
+
+  it('listDeletedEquipment: только tombstone; порядок deleted_at DESC (RB-EQ2)', async () => {
+    const { repo, now } = await createTestRepo();
+    await repo.createEquipment(makeInput({ name: 'Активная' }));
+    const first = await repo.createEquipment(makeInput({ name: 'Первая удалённая' }));
+    await repo.tombstoneEquipment(first.id);
+    now.iso = LATER_ISO;
+    const second = await repo.createEquipment(makeInput({ name: 'Вторая удалённая' }));
+    await repo.tombstoneEquipment(second.id);
+
+    const list = await repo.listDeletedEquipment();
+    expect(list.map((item) => item.name)).toEqual(['Вторая удалённая', 'Первая удалённая']);
+    expect(list.every((item) => item.deleted_at !== null)).toBe(true);
+  });
+
+  it('listDeletedEquipment: tombstone нет → []', async () => {
+    const { repo } = await createTestRepo();
+    await repo.createEquipment(makeInput());
+    expect(await repo.listDeletedEquipment()).toEqual([]);
+  });
 });
 
 describe('parseEquipmentSettings (гидратация JSON-колонки)', () => {

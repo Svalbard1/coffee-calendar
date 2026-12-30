@@ -42,6 +42,10 @@ import type {
 export interface EquipmentStoreState {
   /** Активные единицы оборудования (deleted_at IS NULL), детерминированный порядок. */
   equipment: Equipment[];
+  /** Tombstone-единицы (deleted_at IS NOT NULL), deleted_at DESC; при showDeleted. */
+  deletedEquipment: Equipment[];
+  /** Тумблер «показать удалённые» (read-only tombstone; зеркало inventory-store). */
+  showDeleted: boolean;
   /** Id рецепта открытого экрана связей (null — экран закрыт). */
   recipeLinksId: string | null;
   /**
@@ -52,8 +56,10 @@ export interface EquipmentStoreState {
   loading: boolean;
   /** Безопасное сообщение последней ошибки (null — ошибок нет). */
   error: string | null;
-  /** Загрузка активных единиц оборудования. */
+  /** Загрузка активных единиц оборудования; при showDeleted — и tombstone. */
   loadList(): Promise<void>;
+  /** Тумблер «показать удалённые»: состояние + перезагрузка списка. */
+  setShowDeleted(show: boolean): Promise<void>;
   /** Создание единицы equipment; успех — true (список перезагружен). */
   create(input: NewEquipmentInput): Promise<boolean>;
   /** Обновление (без type_code — О-14/EQ-12); успех — true. */
@@ -66,6 +72,8 @@ export interface EquipmentStoreState {
   link(recipeId: string, equipmentId: string): Promise<boolean>;
   /** Tombstone связи (EQ-10/EQ-13); успех — true. */
   unlink(linkId: string): Promise<boolean>;
+  /** Сброс последней ошибки перед новой отправкой формы (паритет lot-form). */
+  clearError(): void;
 }
 
 /**
@@ -96,6 +104,8 @@ export function createEquipmentStore(
 ) {
   return create<EquipmentStoreState>()((set, get) => ({
     equipment: [],
+    deletedEquipment: [],
+    showDeleted: false,
     recipeLinksId: null,
     recipeLinks: null,
     loading: false,
@@ -105,10 +115,25 @@ export function createEquipmentStore(
       set({ loading: true, error: null });
       try {
         const equipment = await equipmentRepo.listActiveEquipment();
-        set({ equipment, loading: false });
+        // Tombstone-список загружается только при showDeleted
+        // (зеркало inventory-store.loadList).
+        const deletedEquipment = get().showDeleted
+          ? await equipmentRepo.listDeletedEquipment()
+          : [];
+        set({ equipment, deletedEquipment, loading: false });
       } catch (error) {
-        set({ loading: false, error: describeError(error) });
+        set({
+          equipment: [],
+          deletedEquipment: [],
+          loading: false,
+          error: describeError(error),
+        });
       }
+    },
+
+    async setShowDeleted(show) {
+      set({ showDeleted: show });
+      await get().loadList();
     },
 
     async create(input) {
@@ -187,6 +212,10 @@ export function createEquipmentStore(
         set({ error: describeError(error) });
         return false;
       }
+    },
+
+    clearError() {
+      set({ error: null });
     },
   }));
 }

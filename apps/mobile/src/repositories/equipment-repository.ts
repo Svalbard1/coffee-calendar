@@ -78,6 +78,15 @@ const SELECT_EQUIPMENT_ACTIVE_SQL =
   `SELECT ${EQUIPMENT_COLUMNS} FROM equipment`
   + ' WHERE deleted_at IS NULL ORDER BY type_code ASC, name ASC, id ASC';
 
+/**
+ * Tombstone-записи (deleted_at IS NOT NULL) для read-only отображения
+ * (RB-EQ2 §8.2; прецедент inventory-repository.listDeletedLots): порядок
+ * deleted_at DESC, id ASC — свежие удаления сверху, id как тай-брейкер.
+ */
+const SELECT_EQUIPMENT_DELETED_SQL =
+  `SELECT ${EQUIPMENT_COLUMNS} FROM equipment`
+  + ' WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id ASC';
+
 const INSERT_EQUIPMENT_SQL =
   'INSERT INTO equipment'
   + ' (id, type_code, name, manufacturer, model, purchased_at, notes, settings,'
@@ -347,6 +356,16 @@ export class EquipmentRepository {
    */
   async listActiveEquipment(): Promise<Equipment[]> {
     const rows = await this.db.getAll<EquipmentRow>(SELECT_EQUIPMENT_ACTIVE_SQL);
+    return rows.map(rowToEquipment);
+  }
+
+  /**
+   * Список tombstone-оборудования (deleted_at IS NOT NULL) в порядке
+   * deleted_at DESC, id ASC (RB-EQ2; прецедент listDeletedLots).
+   * Read-only: гидратация тем же row-mapper'ом, что и listActiveEquipment.
+   */
+  async listDeletedEquipment(): Promise<Equipment[]> {
+    const rows = await this.db.getAll<EquipmentRow>(SELECT_EQUIPMENT_DELETED_SQL);
     return rows.map(rowToEquipment);
   }
 
