@@ -1,6 +1,6 @@
 /**
  * Валидация Full Backup до применения (RB-BK2, LO-6 фаза 2):
- * manifest (LO-2: ровно 3 утверждённых поля, версия формата === 1),
+ * manifest (LO-2: ровно 3 утверждённых поля, версия формата === 2),
  * CSV (заголовок === каталог формата, типы строк, NOT NULL),
  * уникальность PK, FK-связи (открытый вопрос №1: FK-граф ARCHIVE).
  * CHECK-ограничения домена намеренно не дублируются (источник истины —
@@ -93,22 +93,22 @@ function recipeRow(overrides: Record<string, string | number | null> = {}): (str
 
 describe('validateManifestBytes (LO-2: ровно 3 утверждённых поля)', () => {
   const validManifest = JSON.stringify({
-    backup_format_version: 1,
+    backup_format_version: 2,
     app_version: '1.0.0',
     created_at: TS,
   });
 
   it('валидный manifest -> объект BackupManifest', () => {
     expect(validateManifestBytes(bytesOf(validManifest))).toEqual({
-      backup_format_version: 1,
+      backup_format_version: 2,
       app_version: '1.0.0',
       created_at: TS,
     });
   });
 
-  it('backup_format_version != 1 -> RESTORE_MANIFEST_ERROR', () => {
+  it('backup_format_version != 2 -> RESTORE_MANIFEST_ERROR', () => {
     const text = JSON.stringify({
-      backup_format_version: 2,
+      backup_format_version: 1,
       app_version: '1.0.0',
       created_at: TS,
     });
@@ -125,13 +125,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
   });
 
   it('отсутствует created_at -> ошибка', () => {
-    const text = JSON.stringify({ backup_format_version: 1, app_version: '1.0.0' });
+    const text = JSON.stringify({ backup_format_version: 2, app_version: '1.0.0' });
     expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
   });
 
   it('app_version пустая строка -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 1,
+      backup_format_version: 2,
       app_version: '',
       created_at: TS,
     });
@@ -140,7 +140,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at без миллисекунд -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 1,
+      backup_format_version: 2,
       app_version: '1.0.0',
       created_at: '2026-12-26T10:00:00Z',
     });
@@ -149,7 +149,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at с невозможной календарной датой -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 1,
+      backup_format_version: 2,
       app_version: '1.0.0',
       created_at: '2026-02-30T00:00:00.000Z',
     });
@@ -158,13 +158,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('неизвестные дополнительные поля игнорируются (толерантное чтение)', () => {
     const text = JSON.stringify({
-      backup_format_version: 1,
+      backup_format_version: 2,
       app_version: '1.0.0',
       created_at: TS,
       schema_version: 99,
       device_id: 'unknown',
     });
-    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(1);
+    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(2);
   });
 
   it('не-объект JSON -> ошибка', () => {
@@ -298,9 +298,9 @@ describe('parseAllEntities: состав архива', () => {
     }));
   }
 
-  it('все 8 CSV присутствуют -> map на 8 таблиц (пустые)', () => {
+  it('все 10 CSV присутствуют -> map на 10 таблиц (пустые)', () => {
     const restored = parseAllEntities(headerOnlyEntries());
-    expect(restored.size).toBe(8);
+    expect(restored.size).toBe(RESTORE_ENTITIES.length);
     for (const spec of RESTORE_ENTITIES) {
       expect(restored.get(spec.table)!.length).toBe(0);
     }
@@ -313,7 +313,7 @@ describe('parseAllEntities: состав архива', () => {
 
   it('лишние записи архива игнорируются (толерантное чтение)', () => {
     const entries = [...headerOnlyEntries(), { name: 'extra.txt', data: bytesOf('x') }];
-    expect(parseAllEntities(entries).size).toBe(8);
+    expect(parseAllEntities(entries).size).toBe(RESTORE_ENTITIES.length);
   });
 
   it('невалидный UTF-8 в CSV -> RESTORE_CSV_ERROR', () => {
@@ -364,6 +364,7 @@ describe('validateRelations: FK-связи архива (открытый воп
     const recipeSpec = specOf('recipe');
     const sessionSpec = specOf('brew_session');
     const lotSpec = specOf('coffee_lot');
+    const equipmentSpec = specOf('equipment');
     const map = new Map<string, readonly (readonly (string | number | null)[])[]>();
     map.set('recipe', [recipeRow()]);
     map.set('brew_session', [
@@ -381,6 +382,14 @@ describe('validateRelations: FK-связи архива (открытый воп
         updated_at: TS, deleted_at: null,
       }),
     ]);
+    map.set('equipment', [
+      rowFromSpec(equipmentSpec, {
+        id: 'eq-1', type_code: 'coffee_machine', name: 'Machine',
+        manufacturer: null, model: null, purchased_at: '2026-11-01',
+        notes: null, settings: null, version: 1, created_at: TS,
+        updated_at: TS, deleted_at: null,
+      }),
+    ]);
     return map;
   }
 
@@ -395,6 +404,13 @@ describe('validateRelations: FK-связи архива (открытый воп
       rowFromSpec(movementSpec, {
         op_id: 'mov-1', lot_id: 'lot-1', type: 'MOVEMENT_PURCHASE', quantity_grams: 200,
         occurred_at: TS, brew_session_id: null, correction_of: null, device_id: DEVICE_ID, note: null,
+      }),
+    ]);
+    const linkSpec = specOf('recipe_equipment');
+    map.set('recipe_equipment', [
+      rowFromSpec(linkSpec, {
+        id: 'link-1', recipe_id: 'rec-1', equipment_id: 'eq-1', version: 1,
+        created_at: TS, updated_at: TS, deleted_at: null,
       }),
     ]);
     expect(() => validateRelations(map)).not.toThrow();
@@ -470,6 +486,30 @@ describe('validateRelations: FK-связи архива (открытый воп
       rowFromSpec(voidSpec, {
         op_id: 'void-1', correction_of: 'op-1', brew_session_id: 'ghost',
         occurred_at: TS, device_id: DEVICE_ID, reason: null,
+      }),
+    ]);
+    expectErrorCode(() => validateRelations(map), 'RESTORE_RELATION_ERROR');
+  });
+
+  it('recipe_equipment.recipe_id -> отсутствующий recipe: RESTORE_RELATION_ERROR', () => {
+    const map = baseTables();
+    const linkSpec = specOf('recipe_equipment');
+    map.set('recipe_equipment', [
+      rowFromSpec(linkSpec, {
+        id: 'link-1', recipe_id: 'ghost', equipment_id: 'eq-1', version: 1,
+        created_at: TS, updated_at: TS, deleted_at: null,
+      }),
+    ]);
+    expectErrorCode(() => validateRelations(map), 'RESTORE_RELATION_ERROR');
+  });
+
+  it('recipe_equipment.equipment_id -> отсутствующее equipment: RESTORE_RELATION_ERROR', () => {
+    const map = baseTables();
+    const linkSpec = specOf('recipe_equipment');
+    map.set('recipe_equipment', [
+      rowFromSpec(linkSpec, {
+        id: 'link-1', recipe_id: 'rec-1', equipment_id: 'ghost', version: 1,
+        created_at: TS, updated_at: TS, deleted_at: null,
       }),
     ]);
     expectErrorCode(() => validateRelations(map), 'RESTORE_RELATION_ERROR');

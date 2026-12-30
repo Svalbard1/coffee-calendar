@@ -15,8 +15,13 @@
 import { BackupError } from './errors';
 import type { BackupManifest } from './types';
 
-/** Версия формата резервной копии (LO-2: фиксируется в manifest). */
-export const BACKUP_FORMAT_VERSION = 1;
+/**
+ * Версия формата резервной копии (LO-2: фиксируется в manifest).
+ * 2 — RB-EQ1: добавлены сущности equipment и recipe_equipment
+ * (Q6 владельца 2026-12-30). Restore-валидация отклоняет версию 1
+ * с явным сообщением (механика отказа сохранена, restore-validation.ts).
+ */
+export const BACKUP_FORMAT_VERSION = 2;
 
 /** ISO 8601 UTC с обязательными миллисекундами (формат toISOString). */
 const ISO_UTC_WITH_MS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/;

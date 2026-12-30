@@ -85,7 +85,7 @@ async function applyRestore(
   manifest: BackupManifest,
   restored: ReadonlyMap<string, readonly RestoredRow[]>,
 ): Promise<RestoreResult> {
-  // 1. Снятие 7 DELETE-триггеров (окно — только внутри транзакции).
+  // 1. Снятие 9 DELETE-триггеров (окно — только внутри транзакции).
   for (const triggerName of RESTORE_DELETE_TRIGGER_NAMES) {
     await scope.execAsync(`DROP TRIGGER IF EXISTS ${triggerName}`);
   }
@@ -97,7 +97,7 @@ async function applyRestore(
     await scope.execAsync(`DELETE FROM ${table}`);
   }
 
-  // 3. Восстановление триггеров точными DDL миграций 002/003/004.
+  // 3. Восстановление триггеров точными DDL миграций 002/003/004/005.
   for (const ddl of RESTORE_DELETE_TRIGGER_DDL) {
     await scope.execAsync(ddl);
   }

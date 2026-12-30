@@ -25,11 +25,14 @@ import type { SecureStoreLike } from '../db/key-provider';
 import { RecipeRepository } from '../repositories/recipe-repository';
 import { InventoryRepository } from '../repositories/inventory-repository';
 import { BrewSessionRepository } from '../repositories/brew-session-repository';
+import { EquipmentRepository } from '../repositories/equipment-repository';
+import { RecipeEquipmentRepository } from '../repositories/recipe-equipment-repository';
 import type { RandomSource } from '../domain/recipe/uuid';
 import { createRecipesStore } from './recipes-store';
 import { createInventoryStore } from './inventory-store';
 import { createBrewSessionStore } from './brew-session-store';
 import { createDataStore } from './data-store';
+import { createEquipmentStore } from './equipment-store';
 import { createDeviceIdSource } from './device-identity';
 import { createExpoDataFileGateway } from '../files/expo-data-files';
 
@@ -55,6 +58,10 @@ export interface AppContainer {
   inventoryRepo: InventoryRepository;
   /** BrewSessionRepository зависит от RecipeRepository (источник снимка, B-6/D1). */
   brewSessionRepo: BrewSessionRepository;
+  /** EquipmentRepository — единицы оборудования (RB-EQ1). */
+  equipmentRepo: EquipmentRepository;
+  /** RecipeEquipmentRepository — связи «Рецепт — Оборудование» (RB-EQ1). */
+  recipeEquipmentRepo: RecipeEquipmentRepository;
 }
 
 let container: AppContainer | null = null;
@@ -73,7 +80,22 @@ export function getAppContainer(): AppContainer {
       recipes: recipeRepo,
       randomSource: expoCryptoRandomSource,
     });
-    container = { db, recipeRepo, inventoryRepo, brewSessionRepo };
+    const equipmentRepo = new EquipmentRepository({
+      db,
+      randomSource: expoCryptoRandomSource,
+    });
+    const recipeEquipmentRepo = new RecipeEquipmentRepository({
+      db,
+      randomSource: expoCryptoRandomSource,
+    });
+    container = {
+      db,
+      recipeRepo,
+      inventoryRepo,
+      brewSessionRepo,
+      equipmentRepo,
+      recipeEquipmentRepo,
+    };
   }
   return container;
 }
@@ -143,3 +165,12 @@ export const useBrewSessionsStore = createBrewSessionStore(
  * expo-document-picker; тесты используют createDataStore с фейком).
  */
 export const useDataStore = createDataStore(getAppContainer().db, createExpoDataFileGateway());
+
+/**
+ * Стор Equipment приложения (RB-EQ1): репозитории equipment и связей
+ * recipe ↔ equipment из контейнера. UI-экраны — RB-EQ2.
+ */
+export const useEquipmentStore = createEquipmentStore(
+  getAppContainer().equipmentRepo,
+  getAppContainer().recipeEquipmentRepo,
+);

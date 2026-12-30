@@ -50,15 +50,17 @@ async function createTestDb(): Promise<CoffeeCalendarDatabase> {
 /**
  * Сид данных: по строке на каждую сериализуемую таблицу + кейсы
  * кавычкования (запятые/кавычки в name/notes/method_params), NULL vs
- * пустая строка, tombstone-записи (recipe rec-002, coffee_lot lot-002),
- * знаковые quantity_grams и компенсация correction_of.
+ * пустая строка, tombstone-записи (recipe rec-002, coffee_lot lot-002,
+ * equipment eq-002, связь link-002), знаковые quantity_grams и компенсация
+ * correction_of.
  *
  * Порядок вставки намеренно НЕ совпадает с порядком PK (rec-002 до rec-001,
  * mov-003 до mov-001/mov-002, ingredient pos-2 до pos-1) — проверка
  * детерминированной сортировки ORDER BY PK ASC.
  *
  * Значения передаются только bind-параметрами; CHECK-ограничения схем
- * 002/003/004 соблюдены (целые граммы/градусы, enum-типы, знаки движений).
+ * 002/003/004/005 соблюдены (целые граммы/градусы, enum-типы, знаки движений,
+ * tombstone equipment/recipe_equipment).
  */
 async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
   // 1. recipe (rec-002 до rec-001 — проверка сортировки по id ASC).
@@ -228,6 +230,51 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-20T12:00:00.000Z', null, null, DEVICE_ID, 'Spill, loss',
     ],
   );
+
+  // 9. equipment (RB-EQ1): eq-002 tombstone ПЕРЕД eq-001 — проверка
+  //    сортировки по id ASC; name/notes с запятыми и кавычками — кейс
+  //    кавычкования CSV; settings — JSON с кавычками.
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-002', 'grinder', 'Старая кофемолка', null, null,
+      null, null, null, 1, '2026-12-05T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-001', 'coffee_machine', 'Машина, "основная"', 'Brews', 'X1',
+      '2026-11-01', 'Куплена, "нравится"', '{"steam_wand":true}', 2,
+      '2026-11-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z', null,
+    ],
+  );
+
+  // 10. recipe_equipment (RB-EQ1): link-002 tombstone ПЕРЕД link-001 —
+  //     проверка сортировки по id ASC; tombstone-связь включается в
+  //     backup (Q3-A), round-trip через restore.
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-002', 'rec-001', 'eq-002', 2,
+      '2026-12-06T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-001', 'rec-001', 'eq-001', 1,
+      '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
+    ],
+  );
 }
 
 /**
@@ -316,11 +363,11 @@ async function expectBackupErrorCode(promise: Promise<unknown>, code: string): P
 }
 
 describe('buildFullBackup: пустая БД (валидный нулевой случай)', () => {
-  it('8 CSV только с заголовками; manifest валиден; архив из 9 записей', async () => {
+  it('10 CSV только с заголовками; manifest валиден; архив из 11 записей', async () => {
     const db = await createTestDb();
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
 
-    expect(result.entities.length).toBe(8);
+    expect(result.entities.length).toBe(10);
     expect(result.entities.map((entity) => entity.fileName)).toEqual(
       EXPECTED_ZIP_ORDER.slice(1),
     );
@@ -430,6 +477,35 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(movementRows[3]![0]).toBe('mov-003');
     expect(movementRows[3]![3]).toBe('-100');
     expect(movementRows[3]![6]).toBe('mov-001'); // correction_of
+
+    // equipment.csv / recipe_equipment.csv (RB-EQ1): сортировка по id ASC
+    // (eq-001 до eq-002, link-001 до link-002 — несмотря на порядок вставки),
+    // tombstone-записи включены (Q3-A), purchased_at — дата (Q4),
+    // settings JSON round-trip без искажений.
+    const equipmentRows = parseCsv(byName.get('equipment.csv')!);
+    expect(equipmentRows[0]).toEqual([
+      'id', 'type_code', 'name', 'manufacturer', 'model', 'purchased_at',
+      'notes', 'settings', 'version', 'created_at', 'updated_at', 'deleted_at',
+    ]);
+    expect(equipmentRows.length).toBe(3);
+    expect(equipmentRows[1]![0]).toBe('eq-001');
+    expect(equipmentRows[1]![2]).toBe('Машина, "основная"');
+    expect(equipmentRows[1]![5]).toBe('2026-11-01');
+    expect(equipmentRows[1]![7]).toBe('{"steam_wand":true}');
+    expect(equipmentRows[1]![11]).toBeNull();
+    expect(equipmentRows[2]![0]).toBe('eq-002');
+    expect(equipmentRows[2]![11]).toBe('2026-12-25T00:00:00.000Z');
+
+    const linkRows = parseCsv(byName.get('recipe_equipment.csv')!);
+    expect(linkRows[0]).toEqual([
+      'id', 'recipe_id', 'equipment_id', 'version', 'created_at',
+      'updated_at', 'deleted_at',
+    ]);
+    expect(linkRows.length).toBe(3);
+    expect(linkRows[1]![0]).toBe('link-001');
+    expect(linkRows[1]![6]).toBeNull();
+    expect(linkRows[2]![0]).toBe('link-002');
+    expect(linkRows[2]![6]).toBe('2026-12-25T00:00:00.000Z');
   });
 
   it('архив: manifest первым, CSV в порядке каталога, содержимое идентично entities', async () => {
@@ -454,7 +530,7 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     const { entries } = readZip(result.zipBytes);
     const manifest = JSON.parse(TEXT_DECODER.decode(entries[0]!.data)) as Record<string, unknown>;
     expect(Object.keys(manifest)).toEqual(['backup_format_version', 'app_version', 'created_at']);
-    expect(manifest['backup_format_version']).toBe(1);
+    expect(manifest['backup_format_version']).toBe(BACKUP_FORMAT_VERSION);
     expect(manifest['app_version']).toBe(APP_VERSION);
     expect(manifest['created_at']).toBe(NOW_ISO);
   });

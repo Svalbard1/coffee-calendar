@@ -139,6 +139,47 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-20T12:00:00.000Z', DEVICE_ID,
     ],
   );
+
+  // equipment (RB-EQ1): eq-002 tombstone ПЕРЕД eq-001 — проверка порядка;
+  // name с запятой и кавычками — кейс кавычкования CSV.
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-002', 'grinder', 'Old grinder', null, null,
+      null, null, null, 1, '2026-12-05T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-001', 'coffee_machine', 'Машина, "основная"', 'Brews', 'X1',
+      '2026-11-01', 'Куплена, "нравится"', '{"steam_wand":true}', 2,
+      '2026-11-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z', null,
+    ],
+  );
+  // recipe_equipment (RB-EQ1): link-002 tombstone ПЕРЕД link-001.
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-002', 'rec-001', 'eq-002', 2,
+      '2026-12-06T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-001', 'rec-001', 'eq-001', 1,
+      '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
+    ],
+  );
 }
 
 function descriptor(entityName: string) {
@@ -150,7 +191,7 @@ function descriptor(entityName: string) {
 }
 
 describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2-A)', () => {
-  it('состав и порядок: все 8 сущностей пользовательских данных', () => {
+  it('состав и порядок: все 10 сущностей пользовательских данных (RB-EQ1: +2)', () => {
     expect(EXPORT_ENTITIES.map((entity) => entity.entityName)).toEqual([
       'recipe',
       'recipe_ingredient',
@@ -160,6 +201,8 @@ describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2
       'brew_void',
       'coffee_lot',
       'inventory_movement',
+      'equipment',
+      'recipe_equipment',
     ]);
   });
 
@@ -169,11 +212,11 @@ describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2
     }
   });
 
-  it('tombstone-флаги: только recipe и coffee_lot (решение Q3-A)', () => {
+  it('tombstone-флаги: recipe, coffee_lot, equipment, recipe_equipment (Q3-A + RB-EQ1)', () => {
     const tombstoned = EXPORT_ENTITIES
       .filter((entity) => entity.hasTombstone)
       .map((entity) => entity.entityName);
-    expect(tombstoned).toEqual(['recipe', 'coffee_lot']);
+    expect(tombstoned).toEqual(['recipe', 'coffee_lot', 'equipment', 'recipe_equipment']);
   });
 
   it('tombstone-таблицы содержат колонку deleted_at', () => {
@@ -257,6 +300,13 @@ describe('readEntityRows (реальный SQLite, node:sqlite)', () => {
       'mov-002',
       'mov-003',
     ]);
+  });
+
+  it('equipment / recipe_equipment: tombstone-записи исключены (Q3-A), порядок id ASC (RB-EQ1)', async () => {
+    const equipmentRows = await readEntityRows(db, descriptor('equipment'));
+    expect(equipmentRows.map((row) => row['id'])).toEqual(['eq-001']);
+    const linkRows = await readEntityRows(db, descriptor('recipe_equipment'));
+    expect(linkRows.map((row) => row['id'])).toEqual(['link-001']);
   });
 
   it('пустая таблица → пустой массив (валидно)', async () => {

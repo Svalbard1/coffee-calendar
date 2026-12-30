@@ -115,6 +115,28 @@ export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
     ],
     orderBy: ['op_id'],
   },
+  {
+    // RB-EQ1: equipment и recipe_equipment — в конце каталога
+    // (топологический порядок импорта: связи ссылаются на recipe
+    // и equipment, которые должны существовать раньше).
+    fileName: 'equipment.csv',
+    tableName: 'equipment',
+    columns: [
+      'id', 'type_code', 'name', 'manufacturer', 'model', 'purchased_at',
+      'notes', 'settings', 'version', 'created_at', 'updated_at',
+      'deleted_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    fileName: 'recipe_equipment.csv',
+    tableName: 'recipe_equipment',
+    columns: [
+      'id', 'recipe_id', 'equipment_id', 'version', 'created_at',
+      'updated_at', 'deleted_at',
+    ],
+    orderBy: ['id'],
+  },
 ];
 
 /** Экспортирует одну сущность в CSV (детерминированный порядок строк). */

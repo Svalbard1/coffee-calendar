@@ -75,7 +75,7 @@ export interface DataRestoreSummary {
 export interface DataExportSummary {
   /** Имя ZIP-контейнера экспорта. */
   readonly fileName: string;
-  /** Сводка сущностей: имя и число строк (8 сущностей каталога). */
+  /** Сводка сущностей: имя и число строк (10 сущностей каталога). */
   readonly entitySummaries: readonly ExportEntitySummary[];
 }
 

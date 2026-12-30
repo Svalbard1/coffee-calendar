@@ -2,13 +2,15 @@
  * Каталог и чтение сущностей User Export (RB-UE1, план §2 Q2-A/Q3-A;
  * решение владельца 2026-12-27).
  *
- * Состав: все 8 таблиц пользовательских данных (Q2-A). Колонки — полный
+ * Состав: все 10 таблиц пользовательских данных (Q2-A + RB-EQ1:
+ * equipment, recipe_equipment). Колонки — полный
  * набор схемы в порядке объявления (идентично каталогу Full Backup;
  * колонка deleted_at сохранена — фильтрация строк и фильтрация колонок
  * разделены, утверждена только фильтрация строк).
  *
  * Tombstone-политика (Q3-A): для таблиц с tombstone-политикой
- * no-physical-delete (recipe, coffee_lot) выбираются только строки
+ * no-physical-delete (recipe, coffee_lot, equipment, recipe_equipment)
+ * выбираются только строки
  * deleted_at IS NULL — User Export показывает данные, которые
  * пользователь видит в приложении; lossless-восстановление — зона
  * ответственности Full Backup (LO-7).
@@ -52,7 +54,8 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
- * Каталог сущностей User Export (план §2 Q2-A: все 8 таблиц). Порядок
+ * Каталог сущностей User Export (план §2 Q2-A: все таблицы; RB-EQ1
+ * добавил equipment и recipe_equipment — всего 10). Порядок
  * артефактов результата задаёт этим списком: на каждую сущность — CSV,
  * затем JSON.
  */
@@ -142,6 +145,30 @@ export const EXPORT_ENTITIES: readonly ExportEntityDescriptor[] = deepFreeze([
     ],
     orderBy: ['op_id'],
     hasTombstone: false,
+  },
+  // RB-EQ1: equipment и recipe_equipment — в конце каталога (порядок
+  // артефактов детерминирован каталогом; новые сущности не переставляют
+  // существующие). Колонки — полный набор DDL миграции 005.
+  {
+    entityName: 'equipment',
+    tableName: 'equipment',
+    columns: [
+      'id', 'type_code', 'name', 'manufacturer', 'model',
+      'purchased_at', 'notes', 'settings', 'version', 'created_at',
+      'updated_at', 'deleted_at',
+    ],
+    orderBy: ['id'],
+    hasTombstone: true,
+  },
+  {
+    entityName: 'recipe_equipment',
+    tableName: 'recipe_equipment',
+    columns: [
+      'id', 'recipe_id', 'equipment_id', 'version', 'created_at',
+      'updated_at', 'deleted_at',
+    ],
+    orderBy: ['id'],
+    hasTombstone: true,
   },
 ]);
 

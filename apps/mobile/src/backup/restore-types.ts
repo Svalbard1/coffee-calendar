@@ -2,15 +2,15 @@
  * Спецификации формата Full Restore (RB-BK2, план §3.2–3.3).
  *
  * Единственный источник истины для reverse-операции RB-BK1:
- * - состав и типы колонок 8 сущностей (паритет с BACKUP_ENTITIES
+ * - состав и типы колонок 10 сущностей (паритет с BACKUP_ENTITIES
  *   фиксируется тестом restore-parity — дрейф каталога невозможен);
- * - порядок импорта (топологический, с учётом FK-графа 002/003/004);
+ * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005);
  * - порядок удаления при замене (обратный топологическому);
- * - точные DDL 7 DELETE-триггеров (копии миграций 002/003/004 —
+ * - точные DDL 9 DELETE-триггеров (копии миграций 002/003/004/005 —
  *   restore снимает и восстанавливает их на время транзакции, LO-6);
  * - спецификации связей (FK-препроверка ДО применения, LO-6).
  *
- * Nullability колонок точно соответствует DDL миграций 002/003/004
+ * Nullability колонок точно соответствует DDL миграций 002/003/004/005
  * (сверено построчно): ошибка в flag означала бы либо отказ на
  * валидных данных, либо пропуск NOT NULL-нарушения до вставки.
  */
@@ -209,6 +209,45 @@ export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
       { name: 'note', type: 'text', nullable: true },
     ],
   },
+  // RB-EQ1: equipment и recipe_equipment — в конце топологического
+  // порядка импорта (связи recipe_equipment ссылаются на recipe и
+  // equipment; plan §3.5). purchased_at — календарная дата YYYY-MM-DD
+  // (Q4), НЕ ISO timestamp: тип формата 'text' (разбор 'datetime'
+  // потребовал бы ISO 8601 UTC и отверг бы валидные данные); формат
+  // проверяет доменный слой (round-trip Y/M/D).
+  {
+    table: 'equipment',
+    csvFile: 'equipment.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'type_code', type: 'text', nullable: false },
+      { name: 'name', type: 'text', nullable: false },
+      { name: 'manufacturer', type: 'text', nullable: true },
+      { name: 'model', type: 'text', nullable: true },
+      { name: 'purchased_at', type: 'text', nullable: true },
+      { name: 'notes', type: 'text', nullable: true },
+      { name: 'settings', type: 'json', nullable: true },
+      { name: 'version', type: 'integer', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'updated_at', type: 'datetime', nullable: false },
+      { name: 'deleted_at', type: 'datetime', nullable: true },
+    ],
+  },
+  {
+    table: 'recipe_equipment',
+    csvFile: 'recipe_equipment.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'recipe_id', type: 'text', nullable: false },
+      { name: 'equipment_id', type: 'text', nullable: false },
+      { name: 'version', type: 'integer', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'updated_at', type: 'datetime', nullable: false },
+      { name: 'deleted_at', type: 'datetime', nullable: true },
+    ],
+  },
 ];
 
 /**
@@ -221,13 +260,15 @@ export const RESTORE_DELETE_ORDER: readonly string[] = [
   'brew_void',
   'brew_session',
   'recipe_ingredient',
+  'recipe_equipment',
   'recipe',
   'inventory_movement',
   'coffee_lot',
+  'equipment',
 ];
 
 /**
- * Связи FK-графа схемы (002/003/004) для пре-проверки ДО применения (LO-6).
+ * Связи FK-графа схемы (002/003/004/005) для пре-проверки ДО применения (LO-6).
  * ВНИМАНИЕ: recipe_snapshot.recipe_id и inventory_movement.brew_session_id
  * — БЕЗ FK в схеме (D2 / заготовка RD-B4): в этот список НЕ входят,
  * импортируются дословно без проверки принадлежности.
@@ -239,10 +280,12 @@ export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
   { childTable: 'recipe_snapshot_ingredient', childColumn: 'snapshot_id', parentTable: 'recipe_snapshot', parentColumn: 'id' },
   { childTable: 'brew_void', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
   { childTable: 'inventory_movement', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
+  { childTable: 'recipe_equipment', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
+  { childTable: 'recipe_equipment', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
 ];
 
 /**
- * Имена 7 DELETE-триггеров запрета физического удаления (002/003/004).
+ * Имена 9 DELETE-триггеров запрета физического удаления (002/003/004/005).
  * Restore снимает их на время транзакции и восстанавливает после DELETE
  * (LO-6: полная замена активных данных; триггеры защищают от
  * непреднамеренного удаления, а restore — намеренная утверждённая
@@ -256,10 +299,12 @@ export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'brew_void_no_physical_delete',
   'coffee_lot_no_physical_delete',
   'inventory_movement_no_physical_delete',
+  'equipment_no_physical_delete',
+  'recipe_equipment_no_physical_delete',
 ];
 
 /**
- * Точные DDL 7 триггеров — копии текстов миграций 002/003/004
+ * Точные DDL 9 триггеров — копии текстов миграций 002/003/004/005
  * (после CREATE TRIGGER IF NOT EXISTS ... END). Дублирование
  * компенсируется тестом паритета sqlite_master (restore-parity).
  */
@@ -298,5 +343,15 @@ export const RESTORE_DELETE_TRIGGER_DDL: readonly string[] = [
     + ' BEFORE DELETE ON inventory_movement'
     + ' BEGIN'
     + "   SELECT RAISE(ABORT, 'удаление inventory_movement запрещено (И-4/И-6): append-only журнал; исправление — MOVEMENT_VOID с correction_of');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS equipment_no_physical_delete'
+    + ' BEFORE DELETE ON equipment'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление equipment запрещено (О-1/EQ-10); используйте tombstone deleted_at');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS recipe_equipment_no_physical_delete'
+    + ' BEFORE DELETE ON recipe_equipment'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление recipe_equipment запрещено (EQ-13): tombstone deleted_at; повторное добавление пары — новая запись с новым id');"
     + ' END',
 ];

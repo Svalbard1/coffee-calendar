@@ -2,7 +2,7 @@
  * Тесты сборки User Export (RB-UE1, план §§2 Q1-A/Q4-A/Q6-A, критерии
  * приёмки §4): полный цикл через реальный SQLite (node:sqlite, подход
  * проекта — НЕ проверка native SQLCipher); состав артефактов (CSV +
- * JSON на каждую из 8 сущностей, порядок каталога); детерминированность
+ * JSON на каждую из 10 сущностей, порядок каталога); детерминированность
  * (повторная сборка байт-идентична); tombstone-фильтр (Q3-A);
  * нейтрализация CSV injection в полном документе (Q5-A) и lossless
  * JSON; пустая БД и пустые таблицы валидны.
@@ -45,7 +45,8 @@ async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
 /**
  * Сид: recipe (rec-002 tombstone; rec-inj — кейсы CSV injection),
  * recipe_ingredient, brew_session, coffee_lot (lot-002 tombstone),
- * inventory_movement. recipe_snapshot/recipe_snapshot_ingredient/brew_void
+ * inventory_movement, equipment (eq-002 tombstone), recipe_equipment
+ * (link-002 tombstone). recipe_snapshot/recipe_snapshot_ingredient/brew_void
  * остаются пустыми — проверка «пустая таблица валидна» в полном документе.
  */
 async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
@@ -120,6 +121,47 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-15T00:00:00.000Z', DEVICE_ID,
     ],
   );
+
+  // equipment (RB-EQ1): eq-002 tombstone ПЕРЕД eq-001 — проверка порядка;
+  // name с запятой и кавычками — кейс кавычкования CSV.
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-002', 'grinder', 'Old grinder', null, null,
+      null, null, null, 1, '2026-12-05T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO equipment (id, type_code, name, manufacturer, model,'
+      + ' purchased_at, notes, settings, version, created_at, updated_at, deleted_at)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    [
+      'eq-001', 'coffee_machine', 'Машина, "основная"', 'Brews', 'X1',
+      '2026-11-01', 'Куплена, "нравится"', '{"steam_wand":true}', 2,
+      '2026-11-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z', null,
+    ],
+  );
+  // recipe_equipment (RB-EQ1): link-002 tombstone ПЕРЕД link-001.
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-002', 'rec-001', 'eq-002', 2,
+      '2026-12-06T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO recipe_equipment (id, recipe_id, equipment_id, version,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'link-001', 'rec-001', 'eq-001', 1,
+      '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
+    ],
+  );
 }
 
 function artifactByName(
@@ -144,11 +186,11 @@ describe('buildUserExport — пустая БД', () => {
     await db.close();
   });
 
-  it('16 артефактов (8 сущностей × CSV+JSON) в порядке каталога', async () => {
+  it('20 артефактов (10 сущностей × CSV+JSON) в порядке каталога', async () => {
     const result = await buildUserExport(db);
     expect(result.artifacts.map((artifact) => artifact.fileName))
       .toEqual(EXPECTED_ARTIFACT_NAMES);
-    expect(result.entitySummaries).toHaveLength(8);
+    expect(result.entitySummaries).toHaveLength(10);
   });
 
   it('CSV — только заголовки с CRLF; JSON — пустой массив', async () => {
@@ -205,6 +247,8 @@ describe('buildUserExport — наполненная БД', () => {
       brew_void: 0,
       coffee_lot: 1, // lot-001 (lot-002 — tombstone, исключён)
       inventory_movement: 1,
+      equipment: 1, // eq-001 (eq-002 — tombstone, исключён)
+      recipe_equipment: 1, // link-001 (link-002 — tombstone, исключён)
     });
   });
 
@@ -273,6 +317,17 @@ describe('buildUserExport — наполненная БД', () => {
     expect(voidCsv).toBe(
       'op_id,correction_of,brew_session_id,occurred_at,device_id,reason\r\n',
     );
+  });
+
+  it('equipment.csv / recipe_equipment.csv: tombstone-записи исключены (RB-EQ1)', async () => {
+    const result = await buildUserExport(db);
+    const equipmentCsv = artifactByName(result, 'equipment.csv');
+    expect(equipmentCsv).not.toContain('eq-002');
+    expect(equipmentCsv).toContain('eq-001');
+    expect(equipmentCsv).toContain('Машина, ""основная""');
+    const linkCsv = artifactByName(result, 'recipe_equipment.csv');
+    expect(linkCsv).not.toContain('link-002');
+    expect(linkCsv).toContain('link-001');
   });
 
   it('детерминизм: повторная сборка на неизменных данных байт-идентична', async () => {

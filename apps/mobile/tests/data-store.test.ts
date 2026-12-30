@@ -162,7 +162,7 @@ describe('createDataStore — резервная копия (Q1=(a))', () => {
     expect(state.busyOperation).toBeNull();
     expect(files.written.length).toBe(1);
     expect(files.written[0]?.fileName).toMatch(/^coffee-calendar-backup-\d{8}T\d{6}Z\.zip$/);
-    // Архив — валидный формат Full Backup (manifest + 8 CSV).
+    // Архив — валидный формат Full Backup (manifest + 10 CSV).
     const archive = readZipArchive(files.written[0]?.bytes ?? new Uint8Array());
     expect(archive[0]?.name).toBe('manifest.json');
     expect(archive.length).toBe(1 + RESTORE_ENTITIES.length);
@@ -403,7 +403,7 @@ describe('createDataStore — восстановление (Q2/Q5=(a))', () => {
 });
 
 describe('createDataStore — экспорт (Q3=(a))', () => {
-  test('полный цикл: 16 артефактов в одном контейнере, порядок каталога', async () => {
+  test('полный цикл: 20 артефактов в одном контейнере, порядок каталога', async () => {
     const db = await createTestDb('data-export-ok.db');
     await seedTestData(db);
     const files = new FakeDataFileGateway();
@@ -420,7 +420,7 @@ describe('createDataStore — экспорт (Q3=(a))', () => {
     expect(files.shared[0]?.options.dialogTitle).toBe('Передать экспорт данных');
     expect(files.deleted).toContain('fake-cache://file-0');
 
-    // Контейнер: 16 записей в порядке каталога (CSV+JSON на сущность),
+    // Контейнер: 20 записей в порядке каталога (CSV+JSON на сущность),
     // без manifest.json (LO-7: контейнер — не формат Full Backup).
     const container = readZipArchive(files.written[0]?.bytes ?? new Uint8Array());
     expect(container.map((entry) => entry.name)).toEqual(EXPECTED_EXPORT_NAMES);

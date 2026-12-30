@@ -164,8 +164,12 @@ describe('Миграция 004 (Inventory): применение v3→v4 на с
         2, 36, TS, TS, DEVICE_ID],
     );
 
-    // Шаг 4: миграция 004 поверх v3.
-    const runner4 = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
+    // Шаг 4: миграция 004 поверх v3 (реестр фильтруется до <=4, чтобы не
+    // затрагивать 005 — его применение тестируется в equipment-migration.test.ts).
+    const runner4 = new MigrationRunner(
+      executor,
+      BUILT_IN_MIGRATIONS.filter((m) => m.version <= 4),
+    );
     const result4 = await runner4.runAll();
 
     expect(result4.userVersion).toBe(4);
@@ -217,13 +221,13 @@ describe('Миграция 004 (Inventory): применение v3→v4 на с
     expect(await triggerNames(executor, 'inventory_movement')).toEqual(['inventory_movement_no_physical_delete']);
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 4, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 5, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(4);
+    expect(result.userVersion).toBe(5);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(4);
+    expect(await readUserVersion(executor)).toBe(5);
   });
 });
 
