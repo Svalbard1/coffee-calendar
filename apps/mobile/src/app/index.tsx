@@ -78,6 +78,7 @@ function RecipesList() {
         </View>
         <View style={styles.headerActions}>
           <Button label="Партии кофе" variant="secondary" onPress={() => router.push('/inventory')} />
+          <Button label="Приготовления" variant="secondary" onPress={() => router.push('/brew')} />
           <Button label="+ Новый" onPress={() => router.push('/recipe/new')} />
           <Pressable
             accessibilityRole="button"
@@ -145,7 +146,18 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     marginBottom: spacing.md,
   },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  // Перенос строк разрешён: на узком viewport (360 px) четыре контрола
+  // («Партии кофе», «Приготовления», «+ Новый», «i») остаются доступными
+  // (F-1); порядок контролов сохраняется, justifyContent: 'flex-end'
+  // выравнивает перенесённые строки по правому краю.
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    flexShrink: 1,
+  },
   infoButton: {
     width: 36,
     height: 36,

@@ -1,0 +1,542 @@
+/**
+ * Тесты zustand-стора BrewSession (RB-UI4).
+ *
+ * Стор тестируется поверх полного стека Database Layer +
+ * BrewSessionRepository + RecipeRepository на реальном SQLite
+ * (node:sqlite) — тот же подход, что и в inventory-store.test.ts /
+ * brew-session-repository.test.ts. Проверяются: состояние по умолчанию,
+ * создание сессии (Q2=(a) occurred_at ≈ время отправки, Q3=(a) рейтинг,
+ * Q4=(a) total_dose: рассчитанное/ручное), порядок списка (occurred_at
+ * DESC, id DESC), детали + независимый снимок (D1/RD-B3), отмена
+ * (BREW_VOID, B-8: одна строка на сессию; повторная — ALREADY_VOIDED) и
+ * Б-12 (op_id один раз на отправку; повторная доставка с тем же op_id
+ * не создаёт вторую сессию).
+ *
+ * UI-компоненты (primitives, экраны brew/*) в этих тестах не
+ * рендерятся: компонентные тесты требуют react-test-renderer/
+ * @testing-library — отдельное согласование зависимости (открыто в
+ * отчёте RB-UI1).
+ */
+import { CoffeeCalendarDatabase } from '../src/db/database-layer';
+import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
+import { SecureStoreKeyProvider } from '../src/db/key-provider';
+import { BrewSessionValidationError } from '../src/domain/brew-session/validation';
+import type { NewRecipeInput } from '../src/domain/recipe/types';
+import { formatUuidV7, type RandomSource } from '../src/domain/recipe/uuid';
+import type { RawSqlExecutor, SQLiteBindParams, SQLiteRunResult } from '../src/db/types';
+import { RecipeRepository } from '../src/repositories/recipe-repository';
+import {
+  BrewSessionRepository,
+  BrewSessionRepositoryError,
+} from '../src/repositories/brew-session-repository';
+import {
+  createBrewSessionStore,
+  describeBrewSessionError,
+} from '../src/state/brew-session-store';
+import {
+  DEVICE_ID_STORE_ITEM,
+  createDeviceIdSource,
+} from '../src/state/device-identity';
+import { FakeCsprng } from './test-utils/fake-csprng';
+import { FakeSecureStore } from './test-utils/fake-secure-store';
+import { NodeSqliteExecutor } from './test-utils/node-sqlite-executor';
+import { ScriptedExecutor } from './test-utils/scripted-executor';
+
+const NOW_ISO = '2026-12-26T10:00:00.000Z';
+const LATER_ISO = '2026-12-26T11:00:00.000Z';
+const DEVICE_ID = '550e8400-e29b-41d4-a716-446655440000';
+const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Фиксированная метка времени и байты для детерминированного op_id
+// (тест конфликта Б-12): Date.now мокируется, randomSource фиксирован.
+const FIXED_MS = 1704067200000;
+
+function makeRecipeInput(overrides: Partial<NewRecipeInput> = {}): NewRecipeInput {
+  return {
+    name: 'Эфиопия натуральная',
+    method_code: 'brew_method_v60',
+    dose_per_serving_g: 18,
+    ingredients: [
+      { ingredient_type: 'COFFEE', share_bps: 10000, position: 1, label: 'Эфиопия натуральная' },
+    ],
+    ...overrides,
+  };
+}
+
+/**
+ * Обёртка реального SQLite: бросает ошибку ровно один раз на первое
+ * совпадение по подстроке SQL (проверка Б-12: повторная отправка формы
+ * использует тот же op_id).
+ */
+class FailOnceSqlExecutor implements RawSqlExecutor {
+  private readonly delegate: NodeSqliteExecutor;
+  private readonly pattern: string;
+  private failed = false;
+
+  constructor(delegate: NodeSqliteExecutor, pattern: string) {
+    this.delegate = delegate;
+    this.pattern = pattern;
+  }
+
+  private maybeFail(sql: string): void {
+    if (!this.failed && sql.includes(this.pattern)) {
+      this.failed = true;
+      throw new Error(`deliberate failure on SQL: ${this.pattern}`);
+    }
+  }
+
+  async execAsync(sql: string): Promise<void> {
+    this.maybeFail(sql);
+    return this.delegate.execAsync(sql);
+  }
+
+  async runAsync(sql: string, params?: SQLiteBindParams): Promise<SQLiteRunResult> {
+    this.maybeFail(sql);
+    return this.delegate.runAsync(sql, params);
+  }
+
+  async getFirstAsync<T>(sql: string, params?: SQLiteBindParams): Promise<T | null> {
+    return this.delegate.getFirstAsync<T>(sql, params);
+  }
+
+  async getAllAsync<T>(sql: string, params?: SQLiteBindParams): Promise<T[]> {
+    return this.delegate.getAllAsync<T>(sql, params);
+  }
+
+  async closeAsync(): Promise<void> {
+    return this.delegate.closeAsync();
+  }
+}
+
+interface TestContext {
+  db: CoffeeCalendarDatabase;
+  recipes: RecipeRepository;
+  repo: BrewSessionRepository;
+  store: ReturnType<typeof createBrewSessionStore>;
+  deviceIdStore: FakeSecureStore;
+  now: { iso: string };
+}
+
+interface TestContextOptions {
+  /** Внедрённый источник случайных байтов (по умолчанию FakeCsprng). */
+  randomSource?: RandomSource;
+  /**
+   * Отдельный источник для стора (тест Б-12-конфликта): детерминированный
+   * op_id предсказуем, пока repo и device-id используют уникальные байты.
+   */
+  storeRandomSource?: RandomSource;
+  /** Обёртка исполнителя для тестов отказов (по умолчанию чистый executor). */
+  createExecutor?: () => RawSqlExecutor;
+}
+
+async function createTestContext(options: TestContextOptions = {}): Promise<TestContext> {
+  const secureStore = new FakeSecureStore();
+  const keyProvider = new SecureStoreKeyProvider(secureStore, new FakeCsprng());
+  const db = new CoffeeCalendarDatabase({
+    databaseName: 'brew-session-store-test.db',
+    keyProvider,
+    migrations: BUILT_IN_MIGRATIONS,
+    createExecutor: async () => new ScriptedExecutor(
+      options.createExecutor !== undefined
+        ? options.createExecutor()
+        : new NodeSqliteExecutor(),
+      { cipherVersion: '4.5.7', probes: ['readable', 'readable'] },
+    ),
+    lockTimeoutMs: 1000,
+  });
+  await db.initialize();
+  const now = { iso: NOW_ISO };
+  const randomSource = options.randomSource ?? new FakeCsprng();
+  const recipes = new RecipeRepository({ db, randomSource, nowIso: () => now.iso });
+  const repo = new BrewSessionRepository({ db, recipes, randomSource, nowIso: () => now.iso });
+  const deviceIdStore = new FakeSecureStore();
+  const deviceIdSource = createDeviceIdSource(deviceIdStore, randomSource);
+  const store = createBrewSessionStore(
+    repo,
+    deviceIdSource,
+    options.storeRandomSource ?? randomSource,
+  );
+  return { db, recipes, repo, store, deviceIdStore, now };
+}
+
+async function countRows(db: CoffeeCalendarDatabase, table: string): Promise<number> {
+  const row = await db.getFirst<Record<string, unknown>>(`SELECT COUNT(*) AS cnt FROM ${table}`);
+  return Number(row === null ? -1 : row['cnt']);
+}
+
+describe('brew-session-store — состояние, создание сессии', () => {
+  it('начальное состояние: пустые список/детали, ошибок нет, слотов нет', async () => {
+    const { store } = await createTestContext();
+    const state = store.getState();
+    expect(state.sessions).toEqual([]);
+    expect(state.detail).toBeNull();
+    expect(state.snapshot).toBeNull();
+    expect(state.loading).toBe(false);
+    expect(state.error).toBeNull();
+    expect(state.pendingOpIds).toEqual({});
+  });
+
+  it('createSession: сессия + снимок одной транзакцией; Q2=(a) occurred_at ≈ время отправки', async () => {
+    const { db, recipes, store, deviceIdStore } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+
+    const beforeMs = Date.now();
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+    });
+    const afterMs = Date.now();
+
+    expect(view).not.toBeNull();
+    expect(store.getState().error).toBeNull();
+    expect(await countRows(db, 'brew_session')).toBe(1);
+    expect(await countRows(db, 'recipe_snapshot')).toBe(1);
+
+    const created = view as NonNullable<typeof view>;
+    expect(created.recipe_id).toBe(recipe.id);
+    expect(created.method_code).toBe('brew_method_v60');
+    expect(UUID_V7_RE.test(created.id)).toBe(true);
+    expect(UUID_V7_RE.test(created.op_id)).toBe(true);
+    // Q2=(a): occurred_at фиксируется текущим временем устройства при
+    // отправке формы (B-11), а не часами репозитория.
+    const occurredMs = Date.parse(created.occurred_at);
+    expect(occurredMs).toBeGreaterThanOrEqual(beforeMs - 1000);
+    expect(occurredMs).toBeLessThanOrEqual(afterMs + 1000);
+    // Q3=(a): рейтинг по умолчанию — null (без оценки).
+    expect(created.rating).toBeNull();
+    // Q4=(a): рассчитанная масса = dose_per_serving_g × порции (N-13).
+    expect(created.total_dose).toBe(36);
+    // device_id — из ячейки SecureStore (B-11), генерация ровно одна.
+    const deviceId = deviceIdStore.raw(DEVICE_ID_STORE_ITEM);
+    expect(deviceId).toBeDefined();
+    expect(created.device_id).toBe(deviceId);
+    // Список перезагружен после успеха.
+    expect(store.getState().sessions).toHaveLength(1);
+    expect(store.getState().pendingOpIds).toEqual({});
+  });
+
+  it('createSession: ручная масса (Q4=(a)), рейтинг, фактические поля, заметка', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 3,
+      rating: 4,
+      actualBrewTimeS: 180,
+      actualYieldG: 500,
+      totalDoseOverride: 55,
+      notes: 'Зерно вышло на последнюю треть',
+    });
+
+    expect(view).not.toBeNull();
+    const created = view as NonNullable<typeof view>;
+    // Ручная масса отличается от произведения (18 × 3 = 54).
+    expect(created.total_dose).toBe(55);
+    expect(created.rating).toBe(4);
+    expect(created.actual_brew_time_s).toBe(180);
+    expect(created.actual_yield_g).toBe(500);
+    expect(created.notes).toBe('Зерно вышло на последнюю треть');
+    expect(await countRows(db, 'brew_session')).toBe(1);
+  });
+
+  it('createSession: доменная ошибка — null, безопасное сообщение, сессий нет', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    // Рецепт существует (RECIPE_NOT_FOUND не срабатывает) — невалидное
+    // число порций отклоняется доменной валидацией.
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 0,
+    });
+    expect(view).toBeNull();
+    expect(store.getState().error).toContain('SERVINGS_COUNT_INVALID');
+    expect(await countRows(db, 'brew_session')).toBe(0);
+  });
+
+  it('Б-12: сбой первой отправки — повторная использует тот же op_id', async () => {
+    const { db, recipes, store } = await createTestContext({
+      createExecutor: () => new FailOnceSqlExecutor(
+        new NodeSqliteExecutor(),
+        'INSERT INTO brew_session',
+      ),
+    });
+    const recipe = await recipes.create(makeRecipeInput());
+    const slot = `create:${recipe.id}`;
+
+    // Первая отправка: INSERT сессии падает → null, слот хранит op_id.
+    const first = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    expect(first).toBeNull();
+    expect(store.getState().error).toBe('Непредвиденная ошибка; повторите попытку.');
+    const opId = store.getState().pendingOpIds[slot];
+    expect(opId).toBeDefined();
+    expect(UUID_V7_RE.test(opId as string)).toBe(true);
+
+    // Повторная отправка той же формы: тот же op_id (Б-12), сессия
+    // записана ровно один раз.
+    const retry = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    expect(retry).not.toBeNull();
+    expect(store.getState().pendingOpIds[slot]).toBeUndefined();
+    expect((retry as NonNullable<typeof retry>).op_id).toBe(opId);
+    expect(await countRows(db, 'brew_session')).toBe(1);
+    expect(await countRows(db, 'recipe_snapshot')).toBe(1);
+  });
+
+  it('Б-12: повторная доставка с тем же op_id не создаёт вторую сессию', async () => {
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(FIXED_MS);
+    try {
+      // У стора — собственный детерминированный источник: фиксированные
+      // байты + заморозка Date.now → предсказуемый op_id.
+      const fixedRandom: RandomSource = {
+        getRandomBytes: async (length: number) => new Uint8Array(length).fill(7),
+      };
+      const { db, recipes, repo, store } = await createTestContext({
+        storeRandomSource: fixedRandom,
+      });
+      const recipe = await recipes.create(makeRecipeInput());
+
+      // Сессия, созданная напрямую с op_id стора (занята «другой
+      // отправкой» с теми же данными) — повторная доставка стора не
+      // создаёт вторую сессию (B-12: возвращается существующая).
+      const occupiedOpId = formatUuidV7(FIXED_MS, new Uint8Array(16).fill(7));
+      await repo.create({
+        recipe_id: recipe.id,
+        servings_count: 1,
+        occurred_at: NOW_ISO,
+        device_id: DEVICE_ID,
+        op_id: occupiedOpId,
+      });
+
+      const view = await store.getState().createSession({
+        recipeId: recipe.id,
+        servingsCount: 1,
+      });
+      expect(view).not.toBeNull();
+      expect((view as NonNullable<typeof view>).id).toBeDefined();
+      // Вторая сессия не создана: ровно одна строка brew_session.
+      expect(await countRows(db, 'brew_session')).toBe(1);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+});
+
+describe('brew-session-store — список и детали', () => {
+  it('loadList: порядок occurred_at DESC, id DESC (repository.list())', async () => {
+    const { recipes, repo, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+
+    await repo.create({
+      recipe_id: recipe.id,
+      servings_count: 1,
+      occurred_at: '2026-12-24T08:00:00.000Z',
+      device_id: DEVICE_ID,
+    });
+    await repo.create({
+      recipe_id: recipe.id,
+      servings_count: 1,
+      occurred_at: '2026-12-26T08:00:00.000Z',
+      device_id: DEVICE_ID,
+    });
+    await repo.create({
+      recipe_id: recipe.id,
+      servings_count: 1,
+      occurred_at: '2026-12-25T08:00:00.000Z',
+      device_id: DEVICE_ID,
+    });
+
+    await store.getState().loadList();
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().sessions.map((session) => session.occurred_at)).toEqual([
+      '2026-12-26T08:00:00.000Z',
+      '2026-12-25T08:00:00.000Z',
+      '2026-12-24T08:00:00.000Z',
+    ]);
+  });
+
+  it('loadList: равные occurred_at → id DESC', async () => {
+    const { recipes, repo, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+
+    const first = await repo.create({
+      recipe_id: recipe.id,
+      servings_count: 1,
+      occurred_at: NOW_ISO,
+      device_id: DEVICE_ID,
+    });
+    const second = await repo.create({
+      recipe_id: recipe.id,
+      servings_count: 1,
+      occurred_at: NOW_ISO,
+      device_id: DEVICE_ID,
+    });
+
+    await store.getState().loadList();
+    // Ожидаемый порядок — лексикографический DESC по id (UUIDv7 hex).
+    const expectedIds = [first.id, second.id].sort().reverse();
+    expect(store.getState().sessions.map((session) => session.id)).toEqual(expectedIds);
+  });
+
+  it('loadDetail: детали + снимок; снимок независим от правки рецепта (D1/RD-B3)', async () => {
+    const { recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+    });
+    const sessionId = (view as NonNullable<typeof view>).id;
+
+    await store.getState().loadDetail(sessionId);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().detail?.id).toBe(sessionId);
+    const snapshotBefore = store.getState().snapshot;
+    expect(snapshotBefore).not.toBeNull();
+    expect(snapshotBefore?.name).toBe('Эфиопия натуральная');
+    expect(snapshotBefore?.dose_per_serving_g).toBe(18);
+    expect(snapshotBefore?.recipe_version).toBe(1);
+
+    // Правка рецепта НЕ меняет снимок сессии (D1: снимок неизменяем).
+    await recipes.update(recipe.id, {
+      attributes: { name: 'Эфиопия изменённая', dose_per_serving_g: 22 },
+    });
+
+    await store.getState().loadDetail(sessionId);
+    expect(store.getState().snapshot?.name).toBe('Эфиопия натуральная');
+    expect(store.getState().snapshot?.dose_per_serving_g).toBe(18);
+    expect(store.getState().snapshot?.recipe_version).toBe(1);
+  });
+
+  it('loadDetail: отсутствующая сессия → detail null, ошибок нет', async () => {
+    const { store } = await createTestContext();
+    await store.getState().loadDetail('550e8400-e29b-41d4-a716-446655440099');
+    expect(store.getState().detail).toBeNull();
+    expect(store.getState().snapshot).toBeNull();
+    expect(store.getState().error).toBeNull();
+  });
+});
+
+describe('brew-session-store — отмена (BREW_VOID, B-8)', () => {
+  it('voidSession: voided=true, void_occurred_at зафиксирован, reason сохранён', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    const sessionId = (view as NonNullable<typeof view>).id;
+    await store.getState().loadDetail(sessionId);
+
+    const beforeMs = Date.now();
+    const ok = await store.getState().voidSession(sessionId, 'Пролитая порция');
+    const afterMs = Date.now();
+
+    expect(ok).toBe(true);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().detail?.voided).toBe(true);
+    const voidedAt = Date.parse(store.getState().detail?.void_occurred_at ?? '');
+    expect(voidedAt).toBeGreaterThanOrEqual(beforeMs - 1000);
+    expect(voidedAt).toBeLessThanOrEqual(afterMs + 1000);
+    // Список перезагружен: бейдж «ОТМЕНЕНА» (Q5=(a)).
+    expect(store.getState().sessions[0]?.voided).toBe(true);
+    // Одна строка brew_void (B-8), reason сохранён.
+    expect(await countRows(db, 'brew_void')).toBe(1);
+    const voidRow = await db.getFirst<Record<string, unknown>>(
+      'SELECT reason FROM brew_void WHERE brew_session_id = ?',
+      [sessionId],
+    );
+    expect(voidRow?.['reason']).toBe('Пролитая порция');
+  });
+
+  it('voidSession: пустая причина → reason null (опциональность)', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    const sessionId = (view as NonNullable<typeof view>).id;
+
+    const ok = await store.getState().voidSession(sessionId, '   ');
+    expect(ok).toBe(true);
+    const voidRow = await db.getFirst<Record<string, unknown>>(
+      'SELECT reason FROM brew_void WHERE brew_session_id = ?',
+      [sessionId],
+    );
+    expect(voidRow?.['reason']).toBeNull();
+  });
+
+  it('voidSession: повторная отмена → ALREADY_VOIDED, строка brew_void одна (B-8)', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    const sessionId = (view as NonNullable<typeof view>).id;
+
+    const first = await store.getState().voidSession(sessionId, 'Первая отмена');
+    expect(first).toBe(true);
+
+    const second = await store.getState().voidSession(sessionId, 'Вторая отмена');
+    expect(second).toBe(false);
+    expect(store.getState().error).toContain('ALREADY_VOIDED');
+    // B-8: не более одного BREW_VOID на сессию.
+    expect(await countRows(db, 'brew_void')).toBe(1);
+  });
+
+  it('Б-12: сбой первой отмены отправки — повторная использует тот же op_id', async () => {
+    const { db, recipes, store } = await createTestContext({
+      createExecutor: () => new FailOnceSqlExecutor(
+        new NodeSqliteExecutor(),
+        'INSERT INTO brew_void',
+      ),
+    });
+    const recipe = await recipes.create(makeRecipeInput());
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+    });
+    const sessionId = (view as NonNullable<typeof view>).id;
+    const slot = `void:${sessionId}`;
+
+    // Первая отправка: INSERT brew_void падает → false, слот хранит op_id.
+    const first = await store.getState().voidSession(sessionId, 'Первая отправка');
+    expect(first).toBe(false);
+    expect(store.getState().error).toBe('Непредвиденная ошибка; повторите попытку.');
+    const opId = store.getState().pendingOpIds[slot];
+    expect(opId).toBeDefined();
+    expect(UUID_V7_RE.test(opId as string)).toBe(true);
+
+    // Повторная отправка: тот же op_id (Б-12), brew_void записан ровно
+    // один раз.
+    const retry = await store.getState().voidSession(sessionId, 'Первая отправка');
+    expect(retry).toBe(true);
+    expect(store.getState().pendingOpIds[slot]).toBeUndefined();
+    expect(await countRows(db, 'brew_void')).toBe(1);
+  });
+});
+
+describe('brew-session-store — describeBrewSessionError (§8 брифа)', () => {
+  it('доменная ошибка: код + сообщение валидации', () => {
+    const error = new BrewSessionValidationError('SERVINGS_COUNT_INVALID', 'порции должны быть целыми');
+    expect(describeBrewSessionError(error)).toBe('SERVINGS_COUNT_INVALID: порции должны быть целыми');
+  });
+
+  it('repository-ошибка: код + сообщение', () => {
+    const error = new BrewSessionRepositoryError('ALREADY_VOIDED', 'сессия уже отменена');
+    expect(describeBrewSessionError(error)).toBe('ALREADY_VOIDED: сессия уже отменена');
+  });
+
+  it('неизвестная ошибка: обобщённое сообщение без утечки деталей', () => {
+    expect(describeBrewSessionError(new Error('secret internals'))).toBe(
+      'Непредвиденная ошибка; повторите попытку.',
+    );
+    expect(describeBrewSessionError('строка')).toBe('Непредвиденная ошибка; повторите попытку.');
+    expect(describeBrewSessionError(null)).toBe('Непредвиденная ошибка; повторите попытку.');
+  });
+});

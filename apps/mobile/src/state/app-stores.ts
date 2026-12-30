@@ -1,18 +1,18 @@
 /**
- * App-level singleton'ы UI-слоя (RB-UI1, RB-UI3).
+ * App-level singleton'ы UI-слоя (RB-UI1, RB-UI3, RB-UI4).
  *
  * Здесь собираются реальные зависимости приложения:
  * - единое соединение БД (`createApplicationDatabase`, Stage 4.1 §6.4);
- * - RecipeRepository и InventoryRepository поверх этого соединения
- *   (UUIDv7 — expo-crypto);
- * - device_id для журнала Inventory: ячейка SecureStore
- *   `coffee-calendar-device-id` (НЕ ячейка ключа БД);
- * - zustand-сторы: состояние инициализации БД, стор рецептов и стор
- *   Inventory.
+ * - RecipeRepository, InventoryRepository и BrewSessionRepository поверх
+ *   этого соединения (UUIDv7 — expo-crypto);
+ * - device_id для журнала Inventory и сессий BrewSession: ячейка
+ *   SecureStore `coffee-calendar-device-id` (НЕ ячейка ключа БД);
+ * - zustand-сторы: состояние инициализации БД, стор рецептов, стор
+ *   Inventory и стор BrewSession.
  *
  * Модуль импортируется ТОЛЬКО приложением (src/app/*); тесты сторов
- * используют фабрики `createRecipesStore` / `createInventoryStore` с
- * собственным репозиторием и fake-хранилищем.
+ * используют фабрики `createRecipesStore` / `createInventoryStore` /
+ * `createBrewSessionStore` с собственным репозиторием и fake-хранилищем.
  */
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
@@ -23,9 +23,11 @@ import type { CoffeeCalendarDatabase, DatabaseLayerStatus } from '../db/database
 import type { SecureStoreLike } from '../db/key-provider';
 import { RecipeRepository } from '../repositories/recipe-repository';
 import { InventoryRepository } from '../repositories/inventory-repository';
+import { BrewSessionRepository } from '../repositories/brew-session-repository';
 import type { RandomSource } from '../domain/recipe/uuid';
 import { createRecipesStore } from './recipes-store';
 import { createInventoryStore } from './inventory-store';
+import { createBrewSessionStore } from './brew-session-store';
 import { createDeviceIdSource } from './device-identity';
 
 /** Адаптер expo-crypto -> RandomSource (UUIDv7 для репозиториев). */
@@ -48,6 +50,8 @@ export interface AppContainer {
   db: CoffeeCalendarDatabase;
   recipeRepo: RecipeRepository;
   inventoryRepo: InventoryRepository;
+  /** BrewSessionRepository зависит от RecipeRepository (источник снимка, B-6/D1). */
+  brewSessionRepo: BrewSessionRepository;
 }
 
 let container: AppContainer | null = null;
@@ -61,7 +65,12 @@ export function getAppContainer(): AppContainer {
     const db = createApplicationDatabase();
     const recipeRepo = new RecipeRepository({ db, randomSource: expoCryptoRandomSource });
     const inventoryRepo = new InventoryRepository({ db, randomSource: expoCryptoRandomSource });
-    container = { db, recipeRepo, inventoryRepo };
+    const brewSessionRepo = new BrewSessionRepository({
+      db,
+      recipes: recipeRepo,
+      randomSource: expoCryptoRandomSource,
+    });
+    container = { db, recipeRepo, inventoryRepo, brewSessionRepo };
   }
   return container;
 }
@@ -99,11 +108,28 @@ export const useDbStore = create<DbStoreState>()((set, get) => ({
 export const useRecipesStore = createRecipesStore(getAppContainer().recipeRepo);
 
 /**
+ * Единый источник device_id для всех сторов (RB-UI4): ячейка SecureStore
+ * читается/генерируется один раз на приложение — два независимых источника
+ * дали бы гонку параллельной генерации при первом одновременном обращении.
+ */
+const appDeviceIdSource = createDeviceIdSource(deviceIdSecureStore, expoCryptoRandomSource);
+
+/**
  * Стор Inventory приложения (RB-UI3): репозиторий из контейнера,
  * device_id — из ячейки SecureStore `coffee-calendar-device-id`.
  */
 export const useInventoryStore = createInventoryStore(
   getAppContainer().inventoryRepo,
-  createDeviceIdSource(deviceIdSecureStore, expoCryptoRandomSource),
+  appDeviceIdSource,
+  expoCryptoRandomSource,
+);
+
+/**
+ * Стор BrewSession приложения (RB-UI4): репозиторий из контейнера,
+ * device_id — та же ячейка SecureStore `coffee-calendar-device-id` (B-11).
+ */
+export const useBrewSessionsStore = createBrewSessionStore(
+  getAppContainer().brewSessionRepo,
+  appDeviceIdSource,
   expoCryptoRandomSource,
 );
