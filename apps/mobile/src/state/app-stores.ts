@@ -1,5 +1,5 @@
 /**
- * App-level singleton'ы UI-слоя (RB-UI1, RB-UI3, RB-UI4).
+ * App-level singleton'ы UI-слоя (RB-UI1, RB-UI3, RB-UI4, RB-UI5).
  *
  * Здесь собираются реальные зависимости приложения:
  * - единое соединение БД (`createApplicationDatabase`, Stage 4.1 §6.4);
@@ -8,11 +8,12 @@
  * - device_id для журнала Inventory и сессий BrewSession: ячейка
  *   SecureStore `coffee-calendar-device-id` (НЕ ячейка ключа БД);
  * - zustand-сторы: состояние инициализации БД, стор рецептов, стор
- *   Inventory и стор BrewSession.
+ *   Inventory, стор BrewSession и стор «Данные» (RB-UI5).
  *
  * Модуль импортируется ТОЛЬКО приложением (src/app/*); тесты сторов
  * используют фабрики `createRecipesStore` / `createInventoryStore` /
- * `createBrewSessionStore` с собственным репозиторием и fake-хранилищем.
+ * `createBrewSessionStore` / `createDataStore` с собственным
+ * репозиторием, соединением и fake-хранилищем.
  */
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
@@ -28,7 +29,9 @@ import type { RandomSource } from '../domain/recipe/uuid';
 import { createRecipesStore } from './recipes-store';
 import { createInventoryStore } from './inventory-store';
 import { createBrewSessionStore } from './brew-session-store';
+import { createDataStore } from './data-store';
 import { createDeviceIdSource } from './device-identity';
+import { createExpoDataFileGateway } from '../files/expo-data-files';
 
 /** Адаптер expo-crypto -> RandomSource (UUIDv7 для репозиториев). */
 const expoCryptoRandomSource: RandomSource = {
@@ -133,3 +136,10 @@ export const useBrewSessionsStore = createBrewSessionStore(
   appDeviceIdSource,
   expoCryptoRandomSource,
 );
+
+/**
+ * Стор «Данные» приложения (RB-UI5): единое соединение БД из контейнера
+ * и продакшн-гейтвей файловых операций (expo-file-system / expo-sharing /
+ * expo-document-picker; тесты используют createDataStore с фейком).
+ */
+export const useDataStore = createDataStore(getAppContainer().db, createExpoDataFileGateway());

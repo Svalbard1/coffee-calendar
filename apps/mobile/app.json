@@ -30,7 +30,8 @@
         {
           "useSQLCipher": true
         }
-      ]
+      ],
+      "expo-sharing"
     ]
   }
 }

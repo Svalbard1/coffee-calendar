@@ -79,6 +79,7 @@ function RecipesList() {
         <View style={styles.headerActions}>
           <Button label="Партии кофе" variant="secondary" onPress={() => router.push('/inventory')} />
           <Button label="Приготовления" variant="secondary" onPress={() => router.push('/brew')} />
+          <Button label="Данные" variant="secondary" onPress={() => router.push('/data')} />
           <Button label="+ Новый" onPress={() => router.push('/recipe/new')} />
           <Pressable
             accessibilityRole="button"
