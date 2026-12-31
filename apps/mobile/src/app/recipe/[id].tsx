@@ -9,6 +9,7 @@
  * Секция «Оборудование» добавлена в RB-EQ2: список активных связей
  * (EQ-15), inline-добавление только активного оборудования, снятие
  * связи; tombstone-оборудование помечается бейджем «УДАЛЕНО».
+ * Ошибки link/unlink отображаются через ErrorBanner в секции «Оборудование».
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -66,6 +67,7 @@ export default function RecipeDetailScreen() {
   const unlinkEquipment = useEquipmentStore((state) => state.unlink);
   const equipmentList = useEquipmentStore((state) => state.equipment);
   const loadEquipmentList = useEquipmentStore((state) => state.loadList);
+  const equipmentError = useEquipmentStore((state) => state.error);
 
   const [loaded, setLoaded] = useState(false);
 
@@ -178,6 +180,7 @@ export default function RecipeDetailScreen() {
         ))}
 
         <Text style={[typography.label, styles.section]}>ОБОРУДОВАНИЕ</Text>
+        {equipmentError !== null && <ErrorBanner message={equipmentError} />}
         {equipmentLinks === null && (
           <Text style={typography.caption}>Загрузка...</Text>
         )}
