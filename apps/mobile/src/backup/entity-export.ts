@@ -137,6 +137,18 @@ export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
     ],
     orderBy: ['id'],
   },
+  {
+    // RB-EQ3: brew_session_equipment — в конце каталога (топологический
+    // порядок импорта: связь ссылается на brew_session и equipment,
+    // которые должны существовать раньше).
+    fileName: 'brew_session_equipment.csv',
+    tableName: 'brew_session_equipment',
+    columns: [
+      'id', 'brew_session_id', 'equipment_id', 'settings_snapshot',
+      'created_at', 'device_id',
+    ],
+    orderBy: ['id'],
+  },
 ];
 
 /** Экспортирует одну сущность в CSV (детерминированный порядок строк). */

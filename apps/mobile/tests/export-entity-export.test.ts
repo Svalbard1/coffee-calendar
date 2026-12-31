@@ -191,7 +191,7 @@ function descriptor(entityName: string) {
 }
 
 describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2-A)', () => {
-  it('состав и порядок: все 10 сущностей пользовательских данных (RB-EQ1: +2)', () => {
+  it('состав и порядок: все 11 сущностей пользовательских данных (RB-EQ3: +1)', () => {
     expect(EXPORT_ENTITIES.map((entity) => entity.entityName)).toEqual([
       'recipe',
       'recipe_ingredient',
@@ -203,6 +203,7 @@ describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2
       'inventory_movement',
       'equipment',
       'recipe_equipment',
+      'brew_session_equipment',
     ]);
   });
 

@@ -6,6 +6,9 @@
  * Правила:
  * - id/op_id/snapshot-идентификаторы — UUIDv7 (N-9); device_id — UUID
  *   (формат версии не ограничен: устройство не генерирует UUIDv7);
+ * - equipment_ids (RB-EQ3) — массив UUIDv7 (N-9) без дублей; пустой или
+ *   отсутствующий — «без оборудования» (EQ-3); существование/активность
+ *   equipment проверяет repository-слой (EQ-6);
  * - timestamps — UTC ISO-8601 с 'Z' и корректной календарной датой (B-11);
  * - массы — целые граммы >= 1 (UP-1, B-3); температура — целые °C 0..100
  *   (UP-1); рейтинг/фактические значения — целые >= 1 или null;
@@ -49,6 +52,8 @@ export type BrewSessionValidationErrorCode =
   | 'OP_ID_INVALID'
   | 'RECIPE_ID_INVALID'
   | 'DEVICE_ID_INVALID'
+  | 'EQUIPMENT_IDS_INVALID'
+  | 'EQUIPMENT_IDS_DUPLICATE'
   | 'SERVINGS_COUNT_INVALID'
   | 'TOTAL_DOSE_INVALID'
   | 'RATING_INVALID'
@@ -241,6 +246,32 @@ export function validateNewBrewSessionInput(input: NewBrewSessionInput): void {
   // Ручное исправление массы (N-13/RB-BS1): если задано — целые граммы >= 1.
   if (input.total_dose !== undefined) {
     assertIntegerAtLeast(input.total_dose, 1, 'TOTAL_DOSE_INVALID', 'total_dose');
+  }
+
+  // RB-EQ3: оборудование сессии (0..N). Пустой массив/undefined — «без
+  // оборудования» (EQ-3/§9.1 шаг 6). Формат каждого элемента — UUIDv7
+  // (N-9; equipment.id клиентский UUIDv7, как recipe_id), дубли
+  // запрещены. Существование и активность equipment проверяет
+  // repository-слой (EQ-6), здесь — только формат и уникальность.
+  if (input.equipment_ids !== undefined) {
+    const seenEquipmentIds = new Set<string>();
+    for (const equipmentId of input.equipment_ids) {
+      if (typeof equipmentId !== 'string' || !UUID_V7_RE.test(equipmentId)) {
+        throw new BrewSessionValidationError(
+          'EQUIPMENT_IDS_INVALID',
+          'equipment_ids: требуется UUIDv7 (N-9) для каждого элемента',
+          { field: 'equipment_ids' },
+        );
+      }
+      if (seenEquipmentIds.has(equipmentId)) {
+        throw new BrewSessionValidationError(
+          'EQUIPMENT_IDS_DUPLICATE',
+          `equipment_ids: дубликат идентификатора equipment '${equipmentId}'`,
+          { field: 'equipment_ids' },
+        );
+      }
+      seenEquipmentIds.add(equipmentId);
+    }
   }
 
   assertOptionalText(input.notes, 'TEXT_FIELD_INVALID', 'notes');

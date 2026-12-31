@@ -9,12 +9,14 @@
  */
 import { BrewSessionValidationError } from '../src/domain/brew-session/validation';
 import type { NewBrewSessionInput, NewBrewVoidInput } from '../src/domain/brew-session/types';
+import type { NewEquipmentInput } from '../src/domain/equipment/types';
 import type { NewRecipeInput } from '../src/domain/recipe/types';
 import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
 import { CoffeeCalendarDatabase } from '../src/db/database-layer';
 import { SecureStoreKeyProvider } from '../src/db/key-provider';
 import type { RawSqlExecutor, SQLiteBindParams, SQLiteRunResult } from '../src/db/types';
 import { RecipeRepository } from '../src/repositories/recipe-repository';
+import { EquipmentRepository } from '../src/repositories/equipment-repository';
 import {
   BrewSessionRepository,
   BrewSessionRepositoryError,
@@ -36,6 +38,14 @@ function makeRecipeInput(overrides: Partial<NewRecipeInput> = {}): NewRecipeInpu
     ingredients: [
       { ingredient_type: 'COFFEE', share_bps: 10000, position: 1, label: 'Эфиопия натуральная' },
     ],
+    ...overrides,
+  };
+}
+
+function makeEquipmentInput(overrides: Partial<NewEquipmentInput> = {}): NewEquipmentInput {
+  return {
+    type_code: 'coffee_machine',
+    name: 'Кофемашина',
     ...overrides,
   };
 }
@@ -109,6 +119,7 @@ class FailOnSqlExecutor implements RawSqlExecutor {
 interface TestRepo {
   db: CoffeeCalendarDatabase;
   recipes: RecipeRepository;
+  equipment: EquipmentRepository;
   repo: BrewSessionRepository;
   now: { iso: string };
 }
@@ -130,13 +141,15 @@ async function createTestRepo(): Promise<TestRepo> {
   await db.initialize();
   const now = { iso: NOW_ISO };
   const recipes = new RecipeRepository({ db, randomSource: new FakeCsprng(), nowIso: () => now.iso });
+  const equipment = new EquipmentRepository({ db, randomSource: new FakeCsprng(), nowIso: () => now.iso });
   const repo = new BrewSessionRepository({
     db,
     recipes,
+    equipment,
     randomSource: new FakeCsprng(),
     nowIso: () => now.iso,
   });
-  return { db, recipes, repo, now };
+  return { db, recipes, equipment, repo, now };
 }
 
 async function countRows(db: CoffeeCalendarDatabase, table: string): Promise<number> {
@@ -262,7 +275,8 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
     });
     await db.initialize();
     const recipes = new RecipeRepository({ db, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
-    const repo = new BrewSessionRepository({ db, recipes, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
+    const equipment = new EquipmentRepository({ db, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
+    const repo = new BrewSessionRepository({ db, recipes, equipment, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
 
     const recipe = await recipes.create(makeRecipeInput());
     await expect(repo.create(makeSessionInput({ recipe_id: recipe.id }))).rejects.toThrow(/deliberate failure/);
@@ -270,6 +284,133 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
     expect(await countRows(db, 'brew_session')).toBe(0);
     expect(await countRows(db, 'recipe_snapshot')).toBe(0);
     expect(await countRows(db, 'recipe_snapshot_ingredient')).toBe(0);
+  });
+});
+
+describe('BrewSessionRepository.create — оборудование (RB-EQ3)', () => {
+  it('0/1/N equipment: создаёт соответствующее число связей', async () => {
+    const { db, recipes, equipment, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    expect(await countRows(db, 'brew_session_equipment')).toBe(0);
+
+    const eq1 = await equipment.createEquipment(makeEquipmentInput());
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [eq1.id] }));
+    expect(await countRows(db, 'brew_session_equipment')).toBe(1);
+
+    const eq2 = await equipment.createEquipment(makeEquipmentInput({ name: 'Гриндер' }));
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [eq1.id, eq2.id] }));
+    expect(await countRows(db, 'brew_session_equipment')).toBe(3);
+  });
+
+  it('settings_snapshot заполняется из equipment.settings; null → NULL (Q1=(a))', async () => {
+    const { db, recipes, equipment, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    const withSettings = await equipment.createEquipment(
+      makeEquipmentInput({ settings: { steam_wand: true } }),
+    );
+    const withoutSettings = await equipment.createEquipment(makeEquipmentInput());
+
+    await repo.create(
+      makeSessionInput({ recipe_id: recipe.id, equipment_ids: [withSettings.id, withoutSettings.id] }),
+    );
+
+    const rows = await db.getAll<Record<string, unknown>>(
+      'SELECT equipment_id, settings_snapshot FROM brew_session_equipment ORDER BY id',
+    );
+    const byEquipment = new Map(rows.map((row) => [String(row['equipment_id']), row['settings_snapshot']]));
+    expect(byEquipment.get(withSettings.id)).not.toBeNull();
+    expect(JSON.parse(String(byEquipment.get(withSettings.id)))).toEqual({ steam_wand: true });
+    expect(byEquipment.get(withoutSettings.id)).toBeNull();
+  });
+
+  it('неизвестный equipment → EQUIPMENT_NOT_ACTIVE', async () => {
+    const { recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await expectRepoErrorCode(
+      repo.create(
+        makeSessionInput({ recipe_id: recipe.id, equipment_ids: ['00000000-0000-7000-8000-000000000000'] }),
+      ),
+      'EQUIPMENT_NOT_ACTIVE',
+    );
+  });
+
+  it('tombstone equipment → EQUIPMENT_NOT_ACTIVE (EQ-6/EQ-15)', async () => {
+    const { recipes, equipment, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    const eq = await equipment.createEquipment(makeEquipmentInput());
+    await equipment.tombstoneEquipment(eq.id);
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [eq.id] })),
+      'EQUIPMENT_NOT_ACTIVE',
+    );
+  });
+
+  it('дубли ids → EQUIPMENT_IDS_DUPLICATE', async () => {
+    const { recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    const dupUuid = '018f3b2e-7c4a-7abc-8cde-f01234567807';
+    await expectValidationCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [dupUuid, dupUuid] })),
+      'EQUIPMENT_IDS_DUPLICATE',
+    );
+  });
+
+  it('битый формат id → EQUIPMENT_IDS_INVALID', async () => {
+    const { recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await expectValidationCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: ['bad'] })),
+      'EQUIPMENT_IDS_INVALID',
+    );
+  });
+
+  it('B-12: повторный op_id не дублирует связи', async () => {
+    const { db, recipes, equipment, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    const eq = await equipment.createEquipment(makeEquipmentInput());
+    const opId = '018f3b2e-7c4a-7abc-8cde-f01234567893';
+
+    const first = await repo.create(
+      makeSessionInput({ recipe_id: recipe.id, op_id: opId, equipment_ids: [eq.id] }),
+    );
+    const second = await repo.create(
+      makeSessionInput({ recipe_id: recipe.id, op_id: opId, equipment_ids: [eq.id] }),
+    );
+
+    expect(second.id).toBe(first.id);
+    expect(await countRows(db, 'brew_session')).toBe(1);
+    expect(await countRows(db, 'brew_session_equipment')).toBe(1);
+  });
+
+  it('B-4: сбой при вставке связи откатывает сессию и связи целиком', async () => {
+    const store = new FakeSecureStore();
+    const keyProvider = new SecureStoreKeyProvider(store, new FakeCsprng());
+    const failing = new ScriptedExecutor(
+      new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO brew_session_equipment', 1),
+      { cipherVersion: '4.5.7', probes: ['readable', 'readable'] },
+    );
+    const db = new CoffeeCalendarDatabase({
+      databaseName: 'brew-session-equipment-atomicity.db',
+      keyProvider,
+      migrations: BUILT_IN_MIGRATIONS,
+      createExecutor: async () => failing,
+      lockTimeoutMs: 200,
+    });
+    await db.initialize();
+    const recipes = new RecipeRepository({ db, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
+    const equipment = new EquipmentRepository({ db, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
+    const repo = new BrewSessionRepository({ db, recipes, equipment, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
+
+    const recipe = await recipes.create(makeRecipeInput());
+    const eq = await equipment.createEquipment(makeEquipmentInput());
+    await expect(
+      repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [eq.id] })),
+    ).rejects.toThrow(/deliberate failure/);
+
+    expect(await countRows(db, 'brew_session')).toBe(0);
+    expect(await countRows(db, 'brew_session_equipment')).toBe(0);
   });
 });
 

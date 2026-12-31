@@ -24,6 +24,9 @@ import { ScriptedExecutor } from './test-utils/scripted-executor';
 const NOW_ISO = '2026-12-26T10:00:00.000Z';
 const LATER_ISO = '2026-12-26T11:00:00.000Z';
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DEVICE_ID = 'device-test';
+const RECIPE_ID = '018f3b2e-7c4a-7abc-8cde-f012345678a1';
+const BREW_SESSION_ID = '018f3b2e-7c4a-7abc-8cde-f012345678b1';
 
 function makeInput(overrides: Partial<NewEquipmentInput> = {}): NewEquipmentInput {
   return {
@@ -106,6 +109,38 @@ async function createTestRepo(
   const now = { iso: NOW_ISO };
   const repo = new EquipmentRepository({ db, randomSource: new FakeCsprng(), nowIso: () => now.iso });
   return { db, repo, now };
+}
+
+/** Сеедит recipe + brew_session — FK-родителей для связей brew_session_equipment. */
+async function seedBrewSession(db: CoffeeCalendarDatabase, brewSessionId: string): Promise<void> {
+  await db.run(
+    'INSERT INTO recipe (id, name, method_code, dose_per_serving_g, status,'
+      + ' created_at, updated_at, version) VALUES (?,?,?,?,?,?,?,?)',
+    [RECIPE_ID, 'Рецепт', 'V60', 18, 'ACTIVE', NOW_ISO, NOW_ISO, 1],
+  );
+  await db.run(
+    'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
+      + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
+      + ' photo_ref, actual_brew_time_s, actual_yield_g)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [brewSessionId, `op-${brewSessionId}`, RECIPE_ID, 'V60', 2, 30,
+     NOW_ISO, NOW_ISO, DEVICE_ID, null, null, null, null, null],
+  );
+}
+
+/** Вставляет одну связь brew_session_equipment с явным id (контроль порядка). */
+async function seedLink(
+  db: CoffeeCalendarDatabase,
+  id: string,
+  brewSessionId: string,
+  equipmentId: string,
+  settingsSnapshot: string | null,
+): Promise<void> {
+  await db.run(
+    'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+      + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+    [id, brewSessionId, equipmentId, settingsSnapshot, NOW_ISO, DEVICE_ID],
+  );
 }
 
 /** Ожидает EquipmentRepositoryError с ожидаемым кодом. */
@@ -298,6 +333,31 @@ describe('EquipmentRepository: выборки', () => {
     const { repo } = await createTestRepo();
     await repo.createEquipment(makeInput());
     expect(await repo.listDeletedEquipment()).toEqual([]);
+  });
+});
+
+describe('EquipmentRepository.listByBrewSession (RB-EQ3)', () => {
+  it('порядок по id связи ASC (не порядок вставки); tombstone-equipment видно', async () => {
+    const { db, repo } = await createTestRepo();
+    const eq1 = await repo.createEquipment(makeInput({ name: 'Машина' }));
+    const eq2 = await repo.createEquipment(makeInput({ name: 'Гриндер', type_code: 'grinder' }));
+    await seedBrewSession(db, BREW_SESSION_ID);
+    // Порядок вставки: bse-002 ПЕРВЫМ, затем bse-001 — вывод обязан быть
+    // отсортирован по id ASC (bse-001 < bse-002), а не по времени вставки.
+    await seedLink(db, 'bse-002', BREW_SESSION_ID, eq2.id, null);
+    await seedLink(db, 'bse-001', BREW_SESSION_ID, eq1.id, '{"steam_wand":true}');
+    await repo.tombstoneEquipment(eq2.id);
+
+    const links = await repo.listByBrewSession(BREW_SESSION_ID);
+    expect(links.map((link) => link.equipment_id)).toEqual([eq1.id, eq2.id]);
+    expect(links[0]?.name).toBe('Машина');
+    expect(links[0]?.deleted_at).toBeNull();
+    expect(links[1]?.deleted_at).not.toBeNull(); // EQ-9: tombstone видим
+  });
+
+  it('неизвестная сессия → пустой массив', async () => {
+    const { repo } = await createTestRepo();
+    expect(await repo.listByBrewSession('018f3b2e-7c4a-7abc-8cde-f012345678ff')).toEqual([]);
   });
 });
 

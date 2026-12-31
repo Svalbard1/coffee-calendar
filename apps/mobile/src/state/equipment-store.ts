@@ -12,6 +12,10 @@
  * - EQ-15: связи рецепта загружаются с атрибутами equipment ВКЛЮЧАЯ
  *   tombstone-оборудование (флаг equipmentDeleted — UI показывает
  *   «Удалено», RB-EQ2);
+ * - RB-EQ3: связи приготовления с equipment (brewSessionLinks) загружаются
+ *   тем же принципом — tombstone-оборудование видно (deleted_at !== null →
+ *   бейдж «Удалено», EQ-9); tombstone equipment перезагружает связи
+ *   открытой сессии;
  * - ошибки домена/repository превращаются в безопасные сообщения
  *   (`describeError`) и попадают в `error` — UI показывает баннер;
  * - после успешных мутаций список equipment и открытые связи рецепта
@@ -25,6 +29,7 @@
 import { create } from 'zustand';
 
 import type {
+  BrewSessionEquipmentLinkView,
   Equipment,
   EquipmentUpdateInput,
   NewEquipmentInput,
@@ -53,6 +58,13 @@ export interface EquipmentStoreState {
    * tombstone-оборудование (EQ-15); null — связи не загружены.
    */
   recipeLinks: RecipeEquipmentLinkView[] | null;
+  /** Id приготовления открытого экрана деталей (null — экран закрыт). */
+  brewSessionLinksId: string | null;
+  /**
+   * Связи приготовления с equipment, ВКЛЮЧАЯ tombstone-оборудование
+   * (RB-EQ3, EQ-9 — бейдж «Удалено»); null — связи не загружены.
+   */
+  brewSessionLinks: BrewSessionEquipmentLinkView[] | null;
   loading: boolean;
   /** Безопасное сообщение последней ошибки (null — ошибок нет). */
   error: string | null;
@@ -68,6 +80,12 @@ export interface EquipmentStoreState {
   tombstone(id: string): Promise<boolean>;
   /** Загрузка связей рецепта (EQ-15); успех перезаписывает recipeLinks. */
   loadRecipeLinks(recipeId: string): Promise<void>;
+  /**
+   * Загрузка связей приготовления с equipment (RB-EQ3, EQ-9); успех
+   * перезаписывает brewSessionLinks/brewSessionLinksId. Tombstone-
+   * оборудование видно (deleted_at !== null).
+   */
+  loadBrewSessionLinks(brewSessionId: string): Promise<void>;
   /** Создание связи recipe ↔ equipment (EQ-6/EQ-13); успех — true. */
   link(recipeId: string, equipmentId: string): Promise<boolean>;
   /** Tombstone связи (EQ-10/EQ-13); успех — true. */
@@ -108,6 +126,8 @@ export function createEquipmentStore(
     showDeleted: false,
     recipeLinksId: null,
     recipeLinks: null,
+    brewSessionLinksId: null,
+    brewSessionLinks: null,
     loading: false,
     error: null,
 
@@ -165,6 +185,13 @@ export function createEquipmentStore(
         await equipmentRepo.tombstoneEquipment(id);
         set({ error: null });
         await get().loadList();
+        // RB-EQ3: tombstone equipment меняет видимость связи приготовления
+        // (бейдж «Удалено», EQ-9) — перезагружаем связи открытой сессии,
+        // если экран деталей открыт (по образцу unlink → loadRecipeLinks).
+        const { brewSessionLinksId } = get();
+        if (brewSessionLinksId !== null) {
+          await get().loadBrewSessionLinks(brewSessionLinksId);
+        }
         return true;
       } catch (error) {
         set({ error: describeError(error) });
@@ -177,6 +204,18 @@ export function createEquipmentStore(
       try {
         const recipeLinks = await recipeEquipmentRepo.listActiveByRecipe(recipeId);
         set({ recipeLinksId: recipeId, recipeLinks, loading: false });
+      } catch (error) {
+        set({ loading: false, error: describeError(error) });
+      }
+    },
+
+    async loadBrewSessionLinks(brewSessionId) {
+      set({ loading: true, error: null });
+      try {
+        const brewSessionLinks = await equipmentRepo.listByBrewSession(brewSessionId);
+        // При смене id старые связи перезаписываются (brewSessionLinksId +
+        // brewSessionLinks атомарно) — «сброс при смене id» (RB-EQ3).
+        set({ brewSessionLinksId: brewSessionId, brewSessionLinks, loading: false });
       } catch (error) {
         set({ loading: false, error: describeError(error) });
       }

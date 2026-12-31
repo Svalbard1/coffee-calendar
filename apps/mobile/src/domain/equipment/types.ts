@@ -146,6 +146,31 @@ export interface RecipeEquipment {
 }
 
 /**
+ * View-связи «приготовление ↔ оборудование» для чтения (RB-EQ3):
+ * результат listByBrewSession (JOIN brew_session_equipment + equipment).
+ * Показывает ТЕКУЩЕЕ оборудование (name/type_code/manufacturer/model) и
+ * tombstone-флаг deleted_at для бейджа «Удалено» (EQ-9): tombstone
+ * equipment связь не удаляет, поэтому строка видна с deleted_at !== null.
+ * settings_snapshot в view НЕ включается (EQ-8: UI показывает текущие
+ * атрибуты, а не снимок на момент создания). ORDER BY id связи (порядок
+ * вставки).
+ */
+export interface BrewSessionEquipmentLinkView {
+  /** UUID equipment, использованного при создании сессии. */
+  readonly equipment_id: string;
+  /** Текущее имя equipment (nullable-поля как у Equipment). */
+  readonly name: string;
+  /** Текущий код типа equipment (для отображаемого имени через каталог). */
+  readonly type_code: EquipmentTypeCode;
+  /** Текущий производитель equipment; null — не указан. */
+  readonly manufacturer: string | null;
+  /** Текущая модель equipment; null — не указана. */
+  readonly model: string | null;
+  /** Tombstone equipment: NULL — активно; иначе UTC ISO 8601 (бейдж «Удалено», EQ-9). */
+  readonly deleted_at: string | null;
+}
+
+/**
  * Вход создания Equipment: id/version/created_at/updated_at/deleted_at
  * задаёт repository-слой через контекст создания (UUIDv7 + время).
  * type_code — из каталога (О-2); name — обязательная метка (Q5);

@@ -34,6 +34,9 @@ import { ScriptedExecutor } from './test-utils/scripted-executor';
 const NOW_ISO = '2026-12-26T10:00:00.000Z';
 const LATER_ISO = '2026-12-26T11:00:00.000Z';
 const RECIPE_ID = '018f3b2e-7c4a-7abc-8cde-f012345678a1';
+const DEVICE_ID = 'device-test';
+const BREW_SESSION_ID = '018f3b2e-7c4a-7abc-8cde-f012345678b1';
+const OTHER_SESSION_ID = '018f3b2e-7c4a-7abc-8cde-f012345678b2';
 
 interface TestContext {
   db: CoffeeCalendarDatabase;
@@ -80,6 +83,34 @@ function makeInput(overrides: Partial<NewEquipmentInput> = {}): NewEquipmentInpu
     name: 'Кофемашина',
     ...overrides,
   };
+}
+
+/**
+ * Сеедит brew_session (recipe RECIPE_ID уже есть в контексте) + связи
+ * brew_session_equipment для него. Id связей детерминированы по сессии.
+ */
+async function seedBrewSessionLinks(
+  db: CoffeeCalendarDatabase,
+  brewSessionId: string,
+  equipmentIds: readonly string[],
+): Promise<void> {
+  await db.run(
+    'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
+      + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
+      + ' photo_ref, actual_brew_time_s, actual_yield_g)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [brewSessionId, `op-${brewSessionId}`, RECIPE_ID, 'V60', 2, 30,
+     NOW_ISO, NOW_ISO, DEVICE_ID, null, null, null, null, null],
+  );
+  let n = 0;
+  for (const equipmentId of equipmentIds) {
+    n += 1;
+    await db.run(
+      'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+        + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+      [`bse-${brewSessionId.slice(-2)}-${n}`, brewSessionId, equipmentId, null, NOW_ISO, DEVICE_ID],
+    );
+  }
 }
 
 describe('equipment-store — состояние по умолчанию', () => {
@@ -262,6 +293,48 @@ describe('equipment-store — связи рецепта (EQ-6/EQ-13/EQ-15)', () 
     expect(await store.getState().link(RECIPE_ID, equipment.id)).toBe(true);
     expect(store.getState().recipeLinksId).toBeNull();
     expect(store.getState().recipeLinks).toBeNull();
+  });
+});
+
+describe('equipment-store — связи приготовления (RB-EQ3)', () => {
+  it('loadBrewSessionLinks: загружает связи, brewSessionLinksId установлен', async () => {
+    const { db, store, equipmentRepo } = await createTestContext();
+    const equipment = await equipmentRepo.createEquipment(makeInput({ name: 'Гридер' }));
+    await seedBrewSessionLinks(db, BREW_SESSION_ID, [equipment.id]);
+
+    await store.getState().loadBrewSessionLinks(BREW_SESSION_ID);
+    expect(store.getState().brewSessionLinksId).toBe(BREW_SESSION_ID);
+    expect(store.getState().brewSessionLinks).toHaveLength(1);
+    expect(store.getState().brewSessionLinks?.[0]?.name).toBe('Гридер');
+    expect(store.getState().brewSessionLinks?.[0]?.deleted_at).toBeNull();
+  });
+
+  it('смена id: прежние связи перезаписываются', async () => {
+    const { db, store, equipmentRepo } = await createTestContext();
+    const eq1 = await equipmentRepo.createEquipment(makeInput({ name: 'Машина' }));
+    const eq2 = await equipmentRepo.createEquipment(makeInput({ name: 'Гриндер', type_code: 'grinder' }));
+    await seedBrewSessionLinks(db, BREW_SESSION_ID, [eq1.id]);
+    await seedBrewSessionLinks(db, OTHER_SESSION_ID, [eq2.id]);
+
+    await store.getState().loadBrewSessionLinks(BREW_SESSION_ID);
+    expect(store.getState().brewSessionLinks?.[0]?.name).toBe('Машина');
+
+    await store.getState().loadBrewSessionLinks(OTHER_SESSION_ID);
+    expect(store.getState().brewSessionLinksId).toBe(OTHER_SESSION_ID);
+    expect(store.getState().brewSessionLinks?.map((link) => link.name)).toEqual(['Гриндер']);
+  });
+
+  it('tombstone equipment: после перезагрузки связь видна с deleted_at', async () => {
+    const { db, store, equipmentRepo } = await createTestContext();
+    const equipment = await equipmentRepo.createEquipment(makeInput({ name: 'Гридер' }));
+    await seedBrewSessionLinks(db, BREW_SESSION_ID, [equipment.id]);
+    await store.getState().loadBrewSessionLinks(BREW_SESSION_ID);
+    expect(store.getState().brewSessionLinks?.[0]?.deleted_at).toBeNull();
+
+    await db.run('UPDATE equipment SET deleted_at = ? WHERE id = ?', [LATER_ISO, equipment.id]);
+    await store.getState().loadBrewSessionLinks(BREW_SESSION_ID);
+    expect(store.getState().brewSessionLinks).toHaveLength(1);
+    expect(store.getState().brewSessionLinks?.[0]?.deleted_at).not.toBeNull();
   });
 });
 

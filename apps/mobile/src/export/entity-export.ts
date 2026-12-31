@@ -2,8 +2,8 @@
  * Каталог и чтение сущностей User Export (RB-UE1, план §2 Q2-A/Q3-A;
  * решение владельца 2026-12-27).
  *
- * Состав: все 10 таблиц пользовательских данных (Q2-A + RB-EQ1:
- * equipment, recipe_equipment). Колонки — полный
+ * Состав: все 11 таблиц пользовательских данных (Q2-A + RB-EQ1:
+ * equipment, recipe_equipment + RB-EQ3: brew_session_equipment). Колонки — полный
  * набор схемы в порядке объявления (идентично каталогу Full Backup;
  * колонка deleted_at сохранена — фильтрация строк и фильтрация колонок
  * разделены, утверждена только фильтрация строк).
@@ -55,7 +55,8 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * Каталог сущностей User Export (план §2 Q2-A: все таблицы; RB-EQ1
- * добавил equipment и recipe_equipment — всего 10). Порядок
+ * добавил equipment и recipe_equipment, RB-EQ3 добавил
+ * brew_session_equipment — всего 11). Порядок
  * артефактов результата задаёт этим списком: на каждую сущность — CSV,
  * затем JSON.
  */
@@ -169,6 +170,19 @@ export const EXPORT_ENTITIES: readonly ExportEntityDescriptor[] = deepFreeze([
     ],
     orderBy: ['id'],
     hasTombstone: true,
+  },
+  // RB-EQ3: brew_session_equipment — в конце каталога. У сущности НЕТ
+  // deleted_at (класс B, append-only), поэтому hasTombstone: false —
+  // фильтрация строк не применяется, экспортируются все связи.
+  {
+    entityName: 'brew_session_equipment',
+    tableName: 'brew_session_equipment',
+    columns: [
+      'id', 'brew_session_id', 'equipment_id', 'settings_snapshot',
+      'created_at', 'device_id',
+    ],
+    orderBy: ['id'],
+    hasTombstone: false,
   },
 ]);
 

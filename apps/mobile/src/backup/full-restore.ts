@@ -14,9 +14,11 @@
  * - одно соединение приложения (SerialMutex), файловой оркестрации нет.
  *
  * Управление триггерами (существенное раскрытие владельцу, Q1):
- * 7 BEFORE DELETE RAISE(ABORT)-триггеров (§2.2 recipe; B-4/B-10
- * BrewSession; И-4/И-6/И-7 Inventory) снимаются на время транзакции и
- * восстанавливаются точными DDL миграций 002/003/004 после DELETE.
+ * 10 BEFORE DELETE RAISE(ABORT)-триггеров (миграции 002/003/004/005/006:
+ * recipe; B-4/B-10 brew_session; recipe_snapshot; brew_void; И-4/И-6/И-7
+ * inventory; equipment; recipe_equipment; brew_session_equipment) снимаются
+ * на время транзакции и восстанавливаются точными DDL миграций
+ * 002/003/004/005/006 после DELETE.
  * Обоснование: LO-6 — более позднее специфичное решение владельца,
  * предписывающее полную замену активных данных; триггеры защищают
  * историю от непреднамеренного удаления. Окно снятия — только внутри
@@ -85,7 +87,7 @@ async function applyRestore(
   manifest: BackupManifest,
   restored: ReadonlyMap<string, readonly RestoredRow[]>,
 ): Promise<RestoreResult> {
-  // 1. Снятие 9 DELETE-триггеров (окно — только внутри транзакции).
+  // 1. Снятие 10 DELETE-триггеров (окно — только внутри транзакции).
   for (const triggerName of RESTORE_DELETE_TRIGGER_NAMES) {
     await scope.execAsync(`DROP TRIGGER IF EXISTS ${triggerName}`);
   }
@@ -97,7 +99,7 @@ async function applyRestore(
     await scope.execAsync(`DELETE FROM ${table}`);
   }
 
-  // 3. Восстановление триггеров точными DDL миграций 002/003/004/005.
+  // 3. Восстановление триггеров точными DDL миграций 002/003/004/005/006.
   for (const ddl of RESTORE_DELETE_TRIGGER_DDL) {
     await scope.execAsync(ddl);
   }

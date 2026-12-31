@@ -2,15 +2,15 @@
  * Спецификации формата Full Restore (RB-BK2, план §3.2–3.3).
  *
  * Единственный источник истины для reverse-операции RB-BK1:
- * - состав и типы колонок 10 сущностей (паритет с BACKUP_ENTITIES
+ * - состав и типы колонок 11 сущностей (паритет с BACKUP_ENTITIES
  *   фиксируется тестом restore-parity — дрейф каталога невозможен);
- * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005);
+ * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005/006);
  * - порядок удаления при замене (обратный топологическому);
- * - точные DDL 9 DELETE-триггеров (копии миграций 002/003/004/005 —
+ * - точные DDL 10 DELETE-триггеров (копии миграций 002/003/004/005/006 —
  *   restore снимает и восстанавливает их на время транзакции, LO-6);
  * - спецификации связей (FK-препроверка ДО применения, LO-6).
  *
- * Nullability колонок точно соответствует DDL миграций 002/003/004/005
+ * Nullability колонок точно соответствует DDL миграций 002/003/004/005/006
  * (сверено построчно): ошибка в flag означала бы либо отказ на
  * валидных данных, либо пропуск NOT NULL-нарушения до вставки.
  */
@@ -61,9 +61,11 @@ export interface RestoreResult {
 
 /**
  * Каталог сущностей формата в ПОРЯДКЕ ИМПОРТА (топологический, FK-граф
- * 002/003/004): recipe -> recipe_ingredient -> coffee_lot -> brew_session
- * -> recipe_snapshot -> recipe_snapshot_ingredient -> brew_void ->
- * inventory_movement. Каждый FK-потомок идёт после своего родителя.
+ * 002/003/004/005/006): recipe -> recipe_ingredient -> coffee_lot ->
+ * brew_session -> recipe_snapshot -> recipe_snapshot_ingredient ->
+ * brew_void -> inventory_movement -> equipment -> recipe_equipment ->
+ * brew_session_equipment. Каждый FK-потомок идёт после своего родителя
+ * (brew_session_equipment — после brew_session и equipment).
  */
 export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
   {
@@ -248,6 +250,24 @@ export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
       { name: 'deleted_at', type: 'datetime', nullable: true },
     ],
   },
+  // RB-EQ3: brew_session_equipment — в конце топологического порядка
+  // импорта (связь ссылается на brew_session и equipment, которые
+  // импортируются раньше). settings_snapshot — JSON-снимок
+  // equipment.settings на момент создания сессии (Q1=(a)); тип формата
+  // 'json' по конвенции колонки settings (nullable).
+  {
+    table: 'brew_session_equipment',
+    csvFile: 'brew_session_equipment.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'brew_session_id', type: 'text', nullable: false },
+      { name: 'equipment_id', type: 'text', nullable: false },
+      { name: 'settings_snapshot', type: 'json', nullable: true },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'device_id', type: 'text', nullable: false },
+    ],
+  },
 ];
 
 /**
@@ -258,6 +278,9 @@ export const RESTORE_DELETE_ORDER: readonly string[] = [
   'recipe_snapshot_ingredient',
   'recipe_snapshot',
   'brew_void',
+  // RB-EQ3: потомок brew_session_equipment удаляется раньше родителей
+  // brew_session и equipment (FK RESTRICT).
+  'brew_session_equipment',
   'brew_session',
   'recipe_ingredient',
   'recipe_equipment',
@@ -268,7 +291,7 @@ export const RESTORE_DELETE_ORDER: readonly string[] = [
 ];
 
 /**
- * Связи FK-графа схемы (002/003/004/005) для пре-проверки ДО применения (LO-6).
+ * Связи FK-графа схемы (002/003/004/005/006) для пре-проверки ДО применения (LO-6).
  * ВНИМАНИЕ: recipe_snapshot.recipe_id и inventory_movement.brew_session_id
  * — БЕЗ FK в схеме (D2 / заготовка RD-B4): в этот список НЕ входят,
  * импортируются дословно без проверки принадлежности.
@@ -282,10 +305,13 @@ export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
   { childTable: 'inventory_movement', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
   { childTable: 'recipe_equipment', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
   { childTable: 'recipe_equipment', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
+  // RB-EQ3: brew_session_equipment — 2 FK (brew_session, equipment).
+  { childTable: 'brew_session_equipment', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
+  { childTable: 'brew_session_equipment', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
 ];
 
 /**
- * Имена 9 DELETE-триггеров запрета физического удаления (002/003/004/005).
+ * Имена 10 DELETE-триггеров запрета физического удаления (002/003/004/005/006).
  * Restore снимает их на время транзакции и восстанавливает после DELETE
  * (LO-6: полная замена активных данных; триггеры защищают от
  * непреднамеренного удаления, а restore — намеренная утверждённая
@@ -301,10 +327,11 @@ export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'inventory_movement_no_physical_delete',
   'equipment_no_physical_delete',
   'recipe_equipment_no_physical_delete',
+  'brew_session_equipment_no_physical_delete',
 ];
 
 /**
- * Точные DDL 9 триггеров — копии текстов миграций 002/003/004/005
+ * Точные DDL 10 триггеров — копии текстов миграций 002/003/004/005/006
  * (после CREATE TRIGGER IF NOT EXISTS ... END). Дублирование
  * компенсируется тестом паритета sqlite_master (restore-parity).
  */
@@ -353,5 +380,10 @@ export const RESTORE_DELETE_TRIGGER_DDL: readonly string[] = [
     + ' BEFORE DELETE ON recipe_equipment'
     + ' BEGIN'
     + "   SELECT RAISE(ABORT, 'физическое удаление recipe_equipment запрещено (EQ-13): tombstone deleted_at; повторное добавление пары — новая запись с новым id');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS brew_session_equipment_no_physical_delete'
+    + ' BEFORE DELETE ON brew_session_equipment'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'физическое удаление brew_session_equipment запрещено (append-only, О-5); связь фиксирует использование оборудования при создании сессии (RB-EQ3)');"
     + ' END',
 ];

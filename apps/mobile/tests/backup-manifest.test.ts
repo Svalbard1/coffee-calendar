@@ -22,8 +22,8 @@ function expectBackupErrorCode(action: () => unknown, code: string): void {
 }
 
 describe('BACKUP_FORMAT_VERSION', () => {
-  it('равен 2 (RB-EQ1: расширение формата — equipment/recipe_equipment)', () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(2);
+  it('равен 3 (RB-EQ3: расширение формата — brew_session_equipment)', () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(3);
   });
 });
 
@@ -34,7 +34,7 @@ describe('buildManifest (минимальный состав LO-2)', () => {
       createdAt: '2026-12-26T10:00:00.000Z',
     });
     expect(manifest).toEqual({
-      backup_format_version: 2,
+      backup_format_version: 3,
       app_version: '1.0.0',
       created_at: '2026-12-26T10:00:00.000Z',
     });
@@ -103,7 +103,7 @@ describe('manifestToJson (детерминированная сериализа�
       createdAt: '2026-12-26T10:00:00.000Z',
     });
     expect(manifestToJson(manifest))
-      .toBe('{"backup_format_version":2,"app_version":"1.0.0","created_at":"2026-12-26T10:00:00.000Z"}');
+      .toBe('{"backup_format_version":3,"app_version":"1.0.0","created_at":"2026-12-26T10:00:00.000Z"}');
   });
 
   it('детерминированность: один manifest → идентичные байты', () => {

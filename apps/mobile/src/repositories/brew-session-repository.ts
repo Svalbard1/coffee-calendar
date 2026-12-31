@@ -3,7 +3,7 @@
  * план /tmp/coffee-calendar-stage-brew-session-a.md §4–§6).
  *
  * Единственный путь записи/чтения таблиц brew_session, recipe_snapshot,
- * recipe_snapshot_ingredient, brew_void для приложения:
+ * recipe_snapshot_ingredient, brew_session_equipment, brew_void для приложения:
  * - работает только через фасад `CoffeeCalendarDatabase` (raw connection
  *   не экспортируется и не используется напрямую);
  * - все данные передаются параметризованными запросами (`?`-bind),
@@ -24,9 +24,10 @@
  *
  * Методы (назначение — в отчёте этапа):
  * - `create(input)` — создание сессии: чтение рецепта из RecipeRepository,
+ *   чтение equipment из EquipmentRepository (EQ-6: только ACTIVE),
  *   домен createBrewSession (B-3/B-6/B-13), одна транзакция
- *   (brew_session + recipe_snapshot + состав); повторная доставка с тем
- *   же op_id возвращает существующую сессию (B-12);
+ *   (brew_session + recipe_snapshot + состав + brew_session_equipment);
+ *   повторная доставка с тем же op_id возвращает существующую сессию (B-12);
  * - `getById(id)` — чтение одной сессии с производной отменой (null,
  *   если сессии нет);
  * - `list(options)` — список сессий: фильтры recipe_id / occurred_at
@@ -37,7 +38,8 @@
  *
  * Ошибки:
  * - `BrewSessionRepositoryError` — RECIPE_NOT_FOUND / BREW_SESSION_NOT_FOUND /
- *   ALREADY_VOIDED (наличие/состояние записей, не валидация);
+ *   ALREADY_VOIDED / EQUIPMENT_NOT_ACTIVE (наличие/состояние записей, не
+ *   валидация);
  * - `BrewSessionValidationError` — нарушение доменных инвариантов
  *   (вход, B-6 недоступность рецепта, повреждённые данные из хранилища).
  */
@@ -63,13 +65,17 @@ import type {
 import type { RecipeMethodParams } from '../domain/recipe/types';
 import { generateUuidV7 } from '../domain/recipe/uuid';
 import type { RandomSource } from '../domain/recipe/uuid';
+import { EquipmentRepositoryError } from './equipment-repository';
+import type { EquipmentRepository } from './equipment-repository';
 import type { RecipeRepository } from './recipe-repository';
 
 /** Коды ошибок repository-слоя BrewSession. */
 export type BrewSessionRepositoryErrorCode =
   | 'RECIPE_NOT_FOUND'
   | 'BREW_SESSION_NOT_FOUND'
-  | 'ALREADY_VOIDED';
+  | 'ALREADY_VOIDED'
+  /** Equipment отсутствует ИЛИ tombstone — выбор только ACTIVE (EQ-6/EQ-15). */
+  | 'EQUIPMENT_NOT_ACTIVE';
 
 /** Ошибка repository-слоя BrewSession (наличие/состояние записи, не валидация). */
 export class BrewSessionRepositoryError extends Error {
@@ -82,12 +88,20 @@ export class BrewSessionRepositoryError extends Error {
   }
 }
 
-/** Зависимости repository: фасад БД, RecipeRepository, источник случайных байт, часы. */
+/** Зависимости repository: фасад БД, RecipeRepository, EquipmentRepository, источник случайных байт, часы. */
 export interface BrewSessionRepositoryOptions {
   /** Фасад Database Layer (единое соединение, миграции, транзакции). */
   db: CoffeeCalendarDatabase;
   /** RecipeRepository — источник рецепта для снимка (B-6, D1). */
   recipes: RecipeRepository;
+  /**
+   * EquipmentRepository — источник equipment для связей сессии (RB-EQ3).
+   * Активность (deleted_at IS NULL) проверяется getActiveEquipment'ом ДО
+   * транзакции (вложенный вызов внутри db.transaction заблокировал бы
+   * мьютекс — TransactionBusyError); INSERT связей — в той же транзакции
+   * create(), поэтому сессия+снимок+состав+связи атомарны (Б-4).
+   */
+  equipment: EquipmentRepository;
   /** Источник случайных байт для UUIDv7 (в тестах — FakeCsprng). */
   randomSource: RandomSource;
   /** Часовая функция для created_at/occurred_at-контекста; по умолчанию системные часы. */
@@ -185,6 +199,10 @@ const INSERT_SNAPSHOT_INGREDIENT_SQL =
 
 const INSERT_BREW_VOID_SQL =
   'INSERT INTO brew_void (op_id, correction_of, brew_session_id, occurred_at, device_id, reason) '
+  + 'VALUES (?, ?, ?, ?, ?, ?)';
+
+const INSERT_BREW_SESSION_EQUIPMENT_SQL =
+  'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id, settings_snapshot, created_at, device_id) '
   + 'VALUES (?, ?, ?, ?, ?, ?)';
 
 /** undefined → null (bind-параметры SQLite не допускают undefined). */
@@ -395,12 +413,14 @@ async function insertSnapshotIngredients(scope: TransactionScope, snapshot: Reci
 export class BrewSessionRepository {
   private readonly db: CoffeeCalendarDatabase;
   private readonly recipes: RecipeRepository;
+  private readonly equipment: EquipmentRepository;
   private readonly randomSource: RandomSource;
   private readonly nowIso: () => string;
 
   constructor(options: BrewSessionRepositoryOptions) {
     this.db = options.db;
     this.recipes = options.recipes;
+    this.equipment = options.equipment;
     this.randomSource = options.randomSource;
     this.nowIso = options.nowIso ?? (() => new Date().toISOString());
   }
@@ -432,6 +452,34 @@ export class BrewSessionRepository {
       nowIso: this.nowIso(),
     });
 
+    // RB-EQ3: чтение equipment для связей — ДО транзакции, но ПОСЛЕ доменной
+    // валидации createBrewSession: битый/дублированный id даёт ошибку
+    // валидации (EQUIPMENT_IDS_INVALID/DUPLICATE), а не EQUIPMENT_NOT_ACTIVE.
+    // getActiveEquipment (deleted_at IS NULL, EQ-6) через db.getFirst захватил
+    // бы мьютекс, уже удерживаемый db.transaction, → TransactionBusyError по
+    // таймауту; поэтому check здесь, а INSERT связей — внутри транзакции (Б-4:
+    // сессия+снимок+состав+связи атомарны). tombstone/отсутствующий id →
+    // EQUIPMENT_NOT_ACTIVE. settings_snapshot — JSON-снимок equipment.settings
+    // на момент создания (Q1=(a)); порядок — порядок входа.
+    const equipmentLinks: Array<{ equipmentId: string; settingsSnapshot: string | null }> = [];
+    for (const equipmentId of input.equipment_ids ?? []) {
+      try {
+        const equipment = await this.equipment.getActiveEquipment(equipmentId);
+        equipmentLinks.push({
+          equipmentId,
+          settingsSnapshot: equipment.settings === null ? null : JSON.stringify(equipment.settings),
+        });
+      } catch (error) {
+        if (error instanceof EquipmentRepositoryError && error.code === 'EQUIPMENT_NOT_FOUND') {
+          throw new BrewSessionRepositoryError(
+            'EQUIPMENT_NOT_ACTIVE',
+            `equipment '${equipmentId}' отсутствует или tombstone (EQ-6/EQ-15)`,
+          );
+        }
+        throw error;
+      }
+    }
+
     // Результат транзакции: при повторной доставке — существующая сессия,
     // при первой доставке — созданная (обе ветки внутри одной транзакции).
     return this.db.transaction(async (scope) => {
@@ -459,6 +507,20 @@ export class BrewSessionRepository {
       await insertBrewSession(scope, created.session);
       await insertRecipeSnapshot(scope, created.snapshot);
       await insertSnapshotIngredients(scope, created.snapshot);
+      // RB-EQ3: вставка связей equipment (в порядке входа). id — UUIDv7,
+      // created_at — контекстные часы сессии (nowIso), device_id — из входа.
+      // Повторная доставка с тем же op_id не доходит сюда (ранний возврат
+      // выше), поэтому дубли связей невозможны (UNIQUE-пара + Б-12).
+      for (const link of equipmentLinks) {
+        await scope.runAsync(INSERT_BREW_SESSION_EQUIPMENT_SQL, [
+          await generateUuidV7(this.randomSource),
+          created.session.id,
+          link.equipmentId,
+          link.settingsSnapshot,
+          created.session.created_at,
+          input.device_id,
+        ]);
+      }
       return { ...created.session, voided: false, void_occurred_at: null };
     });
   }

@@ -2,10 +2,10 @@
  * Full Restore (RB-BK2, план §§3–4, LO-6): полный цикл через реальный
  * SQLite (node:sqlite — подход проекта; НЕ проверка native SQLCipher):
  * - round-trip: buildFullBackup -> restoreFullBackup -> идентичное
- *   состояние всех 10 таблиц (включая кейсы кавычкования, NULL vs '',
+ *   состояние всех 11 таблиц (включая кейсы кавычкования, NULL vs '',
  *   tombstone-записи, знаковые количества, составной PK);
  * - идемпотентность повторного восстановления;
- * - паритет 9 DELETE-триггеров после восстановления + защита
+ * - паритет 10 DELETE-триггеров после восстановления + защита
  *   физического удаления сохраняется;
  * - недоверенный архив (CRC, отсутствующий CSV, версия формата,
  *   float в integer-колонке, FK-сирота) -> ошибка + активная БД
@@ -44,6 +44,7 @@ const ALL_TABLES = [
   'inventory_movement',
   'equipment',
   'recipe_equipment',
+  'brew_session_equipment',
 ] as const;
 
 const EXPECTED_COUNTS: Record<string, number> = {
@@ -57,6 +58,7 @@ const EXPECTED_COUNTS: Record<string, number> = {
   inventory_movement: 3,
   equipment: 2,
   recipe_equipment: 2,
+  brew_session_equipment: 2,
 };
 
 async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
@@ -276,6 +278,26 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
     ],
   );
+
+  // 11. brew_session_equipment (RB-EQ3): bse-002 ссылается на tombstone
+  //     equipment eq-002 (связь сохраняется, бейдж «Удалено»); bse-001 —
+  //     активная пара. settings_snapshot — JSON / NULL. Порядок по id ASC.
+  await db.run(
+    'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+      + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+    [
+      'bse-002', 'bs-002', 'eq-002', null,
+      '2026-12-21T08:00:00.000Z', DEVICE_ID,
+    ],
+  );
+  await db.run(
+    'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+      + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+    [
+      'bse-001', 'bs-001', 'eq-001', '{"steam_wand":true}',
+      '2026-12-22T09:30:00.000Z', DEVICE_ID,
+    ],
+  );
 }
 
 /** Снимок таблицы: JSON строк, отсортированный (порядок не важен). */
@@ -319,7 +341,7 @@ async function rebuildArchiveWithMutation(
 }
 
 describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
-  it('состояние всех 10 таблиц идентично после восстановления', async () => {
+  it('состояние всех 11 таблиц идентично после восстановления', async () => {
     const sourceDb = await createTestDb('full-restore-source.db');
     await seedTestData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -333,7 +355,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 
     expect(result.restoredCounts).toEqual(EXPECTED_COUNTS);
     expect(result.manifest).toEqual({
-      backup_format_version: 2,
+      backup_format_version: 3,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -366,7 +388,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 });
 
 describe('restoreFullBackup: DELETE-триггеры (LO-6 управление триггерами)', () => {
-  it('после восстановления все 9 триггеров на месте (паритет sqlite_master)', async () => {
+  it('после восстановления все 10 триггеров на месте (паритет sqlite_master)', async () => {
     const sourceDb = await createTestDb('full-restore-trg-source.db');
     await seedTestData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -412,7 +434,7 @@ describe('restoreFullBackup: полная замена активных данн
       ),
     }));
     const manifest = JSON.stringify({
-      backup_format_version: 2,
+      backup_format_version: 3,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -478,14 +500,14 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
-  it('backup_format_version != 2 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
+  it('backup_format_version != 3 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
     const bumped = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
       if (fileName !== 'manifest.json') {
         return text;
       }
       const manifest = JSON.parse(text) as Record<string, unknown>;
-      return JSON.stringify({ ...manifest, backup_format_version: 1 });
+      return JSON.stringify({ ...manifest, backup_format_version: 2 });
     });
 
     const targetDb = await seededTarget();

@@ -5,7 +5,8 @@
  *
  * Три уровня проверки (чистые функции, без БД):
  * 1. validateManifestBytes — состав manifest.json (3 утверждённых поля,
- *    backup_format_version === 1, ISO 8601 UTC; неизвестные поля игнорируются);
+ *    backup_format_version === BACKUP_FORMAT_VERSION (3), ISO 8601 UTC;
+ *    неизвестные поля игнорируются);
  * 2. parseEntityCsv — заголовок === каталог формата, построчная валидация
  *    типов (целые без float/экспонент, ISO 8601 UTC даты, валидный JSON,
  *    пустое значение в NOT NULL-колонке — ошибка);
@@ -45,10 +46,11 @@ function columnIndex(table: string, column: string): number {
 }
 
 /**
- * Валидирует manifest.json (LO-2: ровно 3 утверждённых поля).
+ * Валидация manifest.json (LO-2: ровно 3 утверждённых поля).
  * Неизвестные дополнительные поля игнорируются (толерантное чтение,
- * строгая запись). backup_format_version !== 1 — отказ (кросс-версионный
- * импорт вне среза, открытый вопрос №3 части 7 OWNER_DECISIONS).
+ * строгая запись). backup_format_version !== BACKUP_FORMAT_VERSION —
+ * отказ (кросс-версионный импорт вне среза, открытый вопрос №3 части 7
+ * OWNER_DECISIONS); проверка сравнивает с константой BACKUP_FORMAT_VERSION.
  */
 export function validateManifestBytes(bytes: Uint8Array): BackupManifest {
   let text: string;
@@ -227,7 +229,7 @@ export function parseEntityCsv(spec: RestoreEntitySpec, text: string): readonly 
 }
 
 /**
- * Разбирает все 10 CSV архива (чистая функция, до применения).
+ * Разбирает все 11 CSV архива (чистая функция, до применения).
  * Отсутствующий файл сущности — RESTORE_CSV_ERROR. Лишние записи
  * архива (не из каталога формата) игнорируются (толерантное чтение).
  */

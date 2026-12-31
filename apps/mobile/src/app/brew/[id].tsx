@@ -24,8 +24,10 @@ import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import type { RecipeSnapshotIngredient } from '../../domain/brew-session/types';
+import { getEquipmentType } from '../../domain/equipment/type-catalog';
+import type { BrewSessionEquipmentLinkView } from '../../domain/equipment/types';
 import { getBrewMethod } from '../../domain/recipe/method-catalog';
-import { useBrewSessionsStore } from '../../state/app-stores';
+import { useBrewSessionsStore, useEquipmentStore } from '../../state/app-stores';
 import { Badge, Button, ErrorBanner, Screen, TextField } from '../../ui/primitives';
 import { colors, radii, spacing, typography } from '../../ui/theme';
 
@@ -56,6 +58,21 @@ function methodLabel(methodCode: string): string {
   return getBrewMethod(methodCode)?.displayName ?? methodCode;
 }
 
+/**
+ * Строка связи приготовления с equipment (RB-EQ3): display-имя типа по
+ * type_code (каталог, fallback — type_code) + name. Атрибуты
+ * manufacturer/model добавляются при наличии (EQ-8: UI показывает
+ * текущие атрибуты equipment, не settings_snapshot).
+ */
+function equipmentLinkLabel(link: BrewSessionEquipmentLinkView): string {
+  const typeLabel = getEquipmentType(link.type_code)?.display_name ?? link.type_code;
+  const attrs = [link.manufacturer, link.model].filter(
+    (value): value is string => value !== null && value.trim() !== '',
+  );
+  const attrSuffix = attrs.length > 0 ? ` · ${attrs.join(' ')}` : '';
+  return `${typeLabel} · ${link.name}${attrSuffix}`;
+}
+
 /** Строка состава снимка: доли для кофе, количество для молока/другого. */
 function snapshotIngredientLine(ingredient: RecipeSnapshotIngredient): string {
   if (ingredient.ingredient_type === 'COFFEE') {
@@ -84,6 +101,13 @@ export default function BrewDetailScreen() {
   const loadDetail = useBrewSessionsStore((state) => state.loadDetail);
   const voidSession = useBrewSessionsStore((state) => state.voidSession);
 
+  // Оборудование (RB-EQ3): связи сессии читаются из equipment-store
+  // (L2-правило: секция оборудования показывает ТОЛЬКО equipment-store.error,
+  // не смешивая с error сессии).
+  const brewSessionLinks = useEquipmentStore((state) => state.brewSessionLinks);
+  const equipmentError = useEquipmentStore((state) => state.error);
+  const loadBrewSessionLinks = useEquipmentStore((state) => state.loadBrewSessionLinks);
+
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -102,6 +126,19 @@ export default function BrewDetailScreen() {
     useCallback(() => {
       void loadDetail(id);
     }, [id, loadDetail]),
+  );
+
+  // RB-EQ3: загрузка связей equipment при открытии экрана; перезагрузка
+  // при возврате на экран (useFocusEffect ниже). Состояние связей живёт
+  // в equipment-store, локальный state не требуется.
+  useEffect(() => {
+    void loadBrewSessionLinks(id);
+  }, [id, loadBrewSessionLinks]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadBrewSessionLinks(id);
+    }, [id, loadBrewSessionLinks]),
   );
 
   if (!loaded) {
@@ -225,6 +262,23 @@ export default function BrewDetailScreen() {
           </>
         )}
 
+        <Text style={[typography.label, styles.section]}>ОБОРУДОВАНИЕ</Text>
+        {equipmentError !== null && <ErrorBanner message={equipmentError} />}
+        {brewSessionLinks === null ? (
+          <Text style={typography.caption}>Загрузка оборудования...</Text>
+        ) : brewSessionLinks.length === 0 ? (
+          <Text style={typography.caption}>Оборудование не указано</Text>
+        ) : (
+          brewSessionLinks.map((link) => (
+            <View key={link.equipment_id} style={styles.equipmentRow}>
+              <Text style={[typography.body, styles.equipmentName]}>
+                {equipmentLinkLabel(link)}
+              </Text>
+              {link.deleted_at !== null && <Badge label="УДАЛЕНО" archived />}
+            </View>
+          ))
+        )}
+
         {!detail.voided && (
           <VoidForm onSubmit={confirmVoid} />
         )}
@@ -277,6 +331,13 @@ const styles = StyleSheet.create({
   section: { marginTop: spacing.lg, marginBottom: spacing.sm },
   mb: { marginBottom: spacing.sm },
   row: { marginBottom: spacing.sm },
+  equipmentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  equipmentName: { flex: 1, marginRight: spacing.sm },
   formBlock: { marginTop: spacing.lg },
   mt: { marginTop: spacing.md },
 });

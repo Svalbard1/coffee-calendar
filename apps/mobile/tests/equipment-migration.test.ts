@@ -145,7 +145,7 @@ function insertLink(
 }
 
 describe('Миграция 005 (Equipment): применение v4→v5 на существующей БД', () => {
-  it('runAll поверх 001+002+003+004 с данными: user_version = 5, данные сохранены', async () => {
+  it('runAll поверх 001+002+003+004 с данными: user_version = 6, данные сохранены', async () => {
     const executor = new NodeSqliteExecutor();
     // Шаги 1–4: v1→v4 с реальными данными рецепта и партии.
     const runner4 = new MigrationRunner(
@@ -167,13 +167,13 @@ describe('Миграция 005 (Equipment): применение v4→v5 на с
       ['018f3b2e-7c4a-7abc-8cde-f01234567890', 'Партия', 1000, 120000, 0, 0, 'RUB', TS, 1, TS, null],
     );
 
-    // Шаг 5: миграция 005 поверх v4.
+    // Шаги 5–6: миграции 005+006 поверх v4 (полный реестр).
     const runner5 = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result5 = await runner5.runAll();
 
-    expect(result5.userVersion).toBe(5);
-    expect(result5.appliedVersions).toEqual([5]);
-    expect(await readUserVersion(executor)).toBe(5);
+    expect(result5.userVersion).toBe(6);
+    expect(result5.appliedVersions).toEqual([5, 6]);
+    expect(await readUserVersion(executor)).toBe(6);
 
     // Данные v2/v3/v4 не затронуты.
     const recipe = await executor.getFirstAsync<Record<string, unknown>>(
@@ -189,6 +189,7 @@ describe('Миграция 005 (Equipment): применение v4→v5 на с
     // Новые таблицы созданы и пусты.
     expect(await tableNames(executor)).toContain('equipment');
     expect(await tableNames(executor)).toContain('recipe_equipment');
+    expect(await tableNames(executor)).toContain('brew_session_equipment');
     const equipmentCount = await executor.getFirstAsync<Record<string, unknown>>(
       'SELECT COUNT(*) AS cnt FROM equipment',
     );
@@ -217,13 +218,13 @@ describe('Миграция 005 (Equipment): применение v4→v5 на с
     expect(await triggerNames(executor, 'recipe_equipment')).toEqual(['recipe_equipment_no_physical_delete']);
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 5, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 6, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(5);
+    expect(result.userVersion).toBe(6);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(5);
+    expect(await readUserVersion(executor)).toBe(6);
   });
 });
 

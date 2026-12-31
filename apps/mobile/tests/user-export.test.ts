@@ -2,7 +2,7 @@
  * Тесты сборки User Export (RB-UE1, план §§2 Q1-A/Q4-A/Q6-A, критерии
  * приёмки §4): полный цикл через реальный SQLite (node:sqlite, подход
  * проекта — НЕ проверка native SQLCipher); состав артефактов (CSV +
- * JSON на каждую из 10 сущностей, порядок каталога); детерминированность
+ * JSON на каждую из 11 сущностей, порядок каталога); детерминированность
  * (повторная сборка байт-идентична); tombstone-фильтр (Q3-A);
  * нейтрализация CSV injection в полном документе (Q5-A) и lossless
  * JSON; пустая БД и пустые таблицы валидны.
@@ -162,6 +162,25 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
     ],
   );
+  // brew_session_equipment (RB-EQ3): bse-002 — ссылка на tombstone equipment
+  // eq-002 (связь остаётся; hasTombstone=false → обе строки экспортируются);
+  // bse-001 — активная пара. Порядок экспорта — по id (bse-001 < bse-002).
+  await db.run(
+    'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+      + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+    [
+      'bse-002', 'bs-001', 'eq-002', null,
+      '2026-12-22T09:31:00.000Z', DEVICE_ID,
+    ],
+  );
+  await db.run(
+    'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id,'
+      + ' settings_snapshot, created_at, device_id) VALUES (?,?,?,?,?,?)',
+    [
+      'bse-001', 'bs-001', 'eq-001', '{"steam_wand":true}',
+      '2026-12-22T09:30:00.000Z', DEVICE_ID,
+    ],
+  );
 }
 
 function artifactByName(
@@ -186,11 +205,11 @@ describe('buildUserExport — пустая БД', () => {
     await db.close();
   });
 
-  it('20 артефактов (10 сущностей × CSV+JSON) в порядке каталога', async () => {
+  it('22 артефакта (11 сущностей × CSV+JSON) в порядке каталога', async () => {
     const result = await buildUserExport(db);
     expect(result.artifacts.map((artifact) => artifact.fileName))
       .toEqual(EXPECTED_ARTIFACT_NAMES);
-    expect(result.entitySummaries).toHaveLength(10);
+    expect(result.entitySummaries).toHaveLength(11);
   });
 
   it('CSV — только заголовки с CRLF; JSON — пустой массив', async () => {
@@ -249,6 +268,7 @@ describe('buildUserExport — наполненная БД', () => {
       inventory_movement: 1,
       equipment: 1, // eq-001 (eq-002 — tombstone, исключён)
       recipe_equipment: 1, // link-001 (link-002 — tombstone, исключён)
+      brew_session_equipment: 2, // bse-001, bse-002 (hasTombstone=false — обе экспортируются)
     });
   });
 

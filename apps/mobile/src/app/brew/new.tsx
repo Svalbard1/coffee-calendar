@@ -27,7 +27,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 
 import type { Recipe } from '../../domain/recipe/types';
-import { useBrewSessionsStore, useRecipesStore } from '../../state/app-stores';
+import { useBrewSessionsStore, useEquipmentStore, useRecipesStore } from '../../state/app-stores';
 import type { CreateSessionDraft } from '../../state/brew-session-store';
 import { Button, Chip, EmptyState, ErrorBanner, Screen, TextField } from '../../ui/primitives';
 import { spacing, typography } from '../../ui/theme';
@@ -70,6 +70,19 @@ export default function BrewNewScreen() {
     }, [recipes.length, recipesLoading, loadRecipes]),
   );
 
+  // Оборудование (RB-EQ3): список ACTIVE из equipment-store; мульти-выбор.
+  const equipment = useEquipmentStore((state) => state.equipment);
+  const equipmentLoading = useEquipmentStore((state) => state.loading);
+  const loadEquipment = useEquipmentStore((state) => state.loadList);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (equipment.length === 0 && !equipmentLoading) {
+        void loadEquipment();
+      }
+    }, [equipment.length, equipmentLoading, loadEquipment]),
+  );
+
   const createSession = useBrewSessionsStore((state) => state.createSession);
   const error = useBrewSessionsStore((state) => state.error);
   const clearError = useBrewSessionsStore((state) => state.clearError);
@@ -82,7 +95,15 @@ export default function BrewNewScreen() {
   const [brewTimeText, setBrewTimeText] = useState('');
   const [yieldText, setYieldText] = useState('');
   const [notes, setNotes] = useState('');
+  const [selectedEquipmentIds, setSelectedEquipmentIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  /** Toggle единицы оборудования в мульти-выборе (RB-EQ3, EQ-3: 0..N). */
+  function toggleEquipment(id: string): void {
+    setSelectedEquipmentIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
 
   const selectedRecipe: Recipe | null =
     recipes.find((recipe) => recipe.id === recipeId) ?? null;
@@ -156,6 +177,7 @@ export default function BrewNewScreen() {
       actualYieldG,
       totalDoseOverride,
       notes,
+      equipmentIds: selectedEquipmentIds,
     };
 
     const view = await createSession(draft);
@@ -222,6 +244,25 @@ export default function BrewNewScreen() {
             keyboardType="numeric"
           />
         )}
+
+        <Text style={typography.label}>ОБОРУДОВАНИЕ (опционально)</Text>
+        {equipment.length === 0 && !equipmentLoading && (
+          <EmptyState message="Активного оборудования нет. Добавьте его на экране «Оборудование»." />
+        )}
+        <View style={styles.chipRow}>
+          {equipment.map((item) => (
+            <Chip
+              key={item.id}
+              label={item.name}
+              selected={selectedEquipmentIds.includes(item.id)}
+              onPress={() => toggleEquipment(item.id)}
+            />
+          ))}
+        </View>
+        <Text style={[typography.caption, styles.mb]}>
+          Мульти-выбор активных единиц (0..N). Пустой выбор допустим — приготовление
+          без оборудования (EQ-3). Снимок настроек equipment фиксируется при создании.
+        </Text>
 
         <Text style={typography.label}>ОЦЕНКА</Text>
         <View style={styles.chipRow}>

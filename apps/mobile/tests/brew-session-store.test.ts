@@ -22,9 +22,11 @@ import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
 import { SecureStoreKeyProvider } from '../src/db/key-provider';
 import { BrewSessionValidationError } from '../src/domain/brew-session/validation';
 import type { NewRecipeInput } from '../src/domain/recipe/types';
+import type { NewEquipmentInput } from '../src/domain/equipment/types';
 import { formatUuidV7, type RandomSource } from '../src/domain/recipe/uuid';
 import type { RawSqlExecutor, SQLiteBindParams, SQLiteRunResult } from '../src/db/types';
 import { RecipeRepository } from '../src/repositories/recipe-repository';
+import { EquipmentRepository } from '../src/repositories/equipment-repository';
 import {
   BrewSessionRepository,
   BrewSessionRepositoryError,
@@ -58,6 +60,14 @@ function makeRecipeInput(overrides: Partial<NewRecipeInput> = {}): NewRecipeInpu
     ingredients: [
       { ingredient_type: 'COFFEE', share_bps: 10000, position: 1, label: 'Эфиопия натуральная' },
     ],
+    ...overrides,
+  };
+}
+
+function makeEquipmentInput(overrides: Partial<NewEquipmentInput> = {}): NewEquipmentInput {
+  return {
+    type_code: 'coffee_machine',
+    name: 'Кофемашина',
     ...overrides,
   };
 }
@@ -110,6 +120,7 @@ class FailOnceSqlExecutor implements RawSqlExecutor {
 interface TestContext {
   db: CoffeeCalendarDatabase;
   recipes: RecipeRepository;
+  equipment: EquipmentRepository;
   repo: BrewSessionRepository;
   store: ReturnType<typeof createBrewSessionStore>;
   deviceIdStore: FakeSecureStore;
@@ -147,7 +158,8 @@ async function createTestContext(options: TestContextOptions = {}): Promise<Test
   const now = { iso: NOW_ISO };
   const randomSource = options.randomSource ?? new FakeCsprng();
   const recipes = new RecipeRepository({ db, randomSource, nowIso: () => now.iso });
-  const repo = new BrewSessionRepository({ db, recipes, randomSource, nowIso: () => now.iso });
+  const equipment = new EquipmentRepository({ db, randomSource, nowIso: () => now.iso });
+  const repo = new BrewSessionRepository({ db, recipes, equipment, randomSource, nowIso: () => now.iso });
   const deviceIdStore = new FakeSecureStore();
   const deviceIdSource = createDeviceIdSource(deviceIdStore, randomSource);
   const store = createBrewSessionStore(
@@ -155,7 +167,7 @@ async function createTestContext(options: TestContextOptions = {}): Promise<Test
     deviceIdSource,
     options.storeRandomSource ?? randomSource,
   );
-  return { db, recipes, repo, store, deviceIdStore, now };
+  return { db, recipes, equipment, repo, store, deviceIdStore, now };
 }
 
 async function countRows(db: CoffeeCalendarDatabase, table: string): Promise<number> {
@@ -237,6 +249,40 @@ describe('brew-session-store — состояние, создание сесси
     expect(created.actual_yield_g).toBe(500);
     expect(created.notes).toBe('Зерно вышло на последнюю треть');
     expect(await countRows(db, 'brew_session')).toBe(1);
+  });
+
+  it('createSession: equipmentIds пробрасываются в связи (RB-EQ3)', async () => {
+    const { db, recipes, equipment, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const eq = await equipment.createEquipment(makeEquipmentInput());
+
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+      equipmentIds: [eq.id],
+    });
+
+    expect(view).not.toBeNull();
+    expect(store.getState().error).toBeNull();
+    expect(await countRows(db, 'brew_session_equipment')).toBe(1);
+  });
+
+  it('createSession: tombstone equipment → EQUIPMENT_NOT_ACTIVE, сессия не создана', async () => {
+    const { db, recipes, equipment, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    const eq = await equipment.createEquipment(makeEquipmentInput());
+    await equipment.tombstoneEquipment(eq.id);
+
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 1,
+      equipmentIds: [eq.id],
+    });
+
+    expect(view).toBeNull();
+    expect(store.getState().error).toContain('EQUIPMENT_NOT_ACTIVE');
+    expect(await countRows(db, 'brew_session')).toBe(0);
+    expect(await countRows(db, 'brew_session_equipment')).toBe(0);
   });
 
   it('createSession: доменная ошибка — null, безопасное сообщение, сессий нет', async () => {
@@ -530,6 +576,18 @@ describe('brew-session-store — describeBrewSessionError (§8 брифа)', () 
   it('repository-ошибка: код + сообщение', () => {
     const error = new BrewSessionRepositoryError('ALREADY_VOIDED', 'сессия уже отменена');
     expect(describeBrewSessionError(error)).toBe('ALREADY_VOIDED: сессия уже отменена');
+  });
+
+  it('RB-EQ3: новые коды оборудования дают человекочитаемый текст', () => {
+    expect(
+      describeBrewSessionError(new BrewSessionValidationError('EQUIPMENT_IDS_INVALID', 'id оборудования не UUID')),
+    ).toBe('EQUIPMENT_IDS_INVALID: id оборудования не UUID');
+    expect(
+      describeBrewSessionError(new BrewSessionValidationError('EQUIPMENT_IDS_DUPLICATE', 'дубли id оборудования')),
+    ).toBe('EQUIPMENT_IDS_DUPLICATE: дубли id оборудования');
+    expect(
+      describeBrewSessionError(new BrewSessionRepositoryError('EQUIPMENT_NOT_ACTIVE', 'оборудование не активно')),
+    ).toBe('EQUIPMENT_NOT_ACTIVE: оборудование не активно');
   });
 
   it('неизвестная ошибка: обобщённое сообщение без утечки деталей', () => {

@@ -56,7 +56,7 @@ export interface AppContainer {
   db: CoffeeCalendarDatabase;
   recipeRepo: RecipeRepository;
   inventoryRepo: InventoryRepository;
-  /** BrewSessionRepository зависит от RecipeRepository (источник снимка, B-6/D1). */
+  /** BrewSessionRepository зависит от RecipeRepository (источник снимка, B-6/D1) и EquipmentRepository (связи сессии, RB-EQ3). */
   brewSessionRepo: BrewSessionRepository;
   /** EquipmentRepository — единицы оборудования (RB-EQ1). */
   equipmentRepo: EquipmentRepository;
@@ -75,13 +75,16 @@ export function getAppContainer(): AppContainer {
     const db = createApplicationDatabase();
     const recipeRepo = new RecipeRepository({ db, randomSource: expoCryptoRandomSource });
     const inventoryRepo = new InventoryRepository({ db, randomSource: expoCryptoRandomSource });
+    // equipmentRepo — ДО brewSessionRepo: BrewSessionRepository.create читает
+    // equipment через этот репозиторий (RB-EQ3, EQ-6).
+    const equipmentRepo = new EquipmentRepository({
+      db,
+      randomSource: expoCryptoRandomSource,
+    });
     const brewSessionRepo = new BrewSessionRepository({
       db,
       recipes: recipeRepo,
-      randomSource: expoCryptoRandomSource,
-    });
-    const equipmentRepo = new EquipmentRepository({
-      db,
+      equipment: equipmentRepo,
       randomSource: expoCryptoRandomSource,
     });
     const recipeEquipmentRepo = new RecipeEquipmentRepository({

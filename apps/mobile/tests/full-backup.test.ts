@@ -363,11 +363,11 @@ async function expectBackupErrorCode(promise: Promise<unknown>, code: string): P
 }
 
 describe('buildFullBackup: пустая БД (валидный нулевой случай)', () => {
-  it('10 CSV только с заголовками; manifest валиден; архив из 11 записей', async () => {
+  it('11 CSV только с заголовками; manifest валиден; архив из 12 записей', async () => {
     const db = await createTestDb();
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
 
-    expect(result.entities.length).toBe(10);
+    expect(result.entities.length).toBe(11);
     expect(result.entities.map((entity) => entity.fileName)).toEqual(
       EXPECTED_ZIP_ORDER.slice(1),
     );

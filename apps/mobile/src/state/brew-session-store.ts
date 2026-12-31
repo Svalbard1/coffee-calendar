@@ -54,6 +54,13 @@ export interface CreateSessionDraft {
   totalDoseOverride?: number | null;
   /** Заметка пользователя; опционально (R1). */
   notes?: string | null;
+  /**
+   * Идентификаторы ACTIVE Equipment для связи с приготовлением (RB-EQ3,
+   * EQ-3): 0..N, пустой/отсутствующий — «без оборудования». Порядок
+   * сохраняется (порядок вставки связи). Валидация формата/дублей — домен,
+   * существование/активность — repository (EQUIPMENT_NOT_ACTIVE).
+   */
+  equipmentIds?: readonly string[];
 }
 
 export interface BrewSessionStoreState {
@@ -77,9 +84,9 @@ export interface BrewSessionStoreState {
   /** Загрузить детали сессии + её снимок (D1). */
   loadDetail(id: string): Promise<void>;
   /**
-   * Создать сессию: атомарно (сессия + снимок + состав, транзакция
-   * repository). Успех — созданная view (для перехода в детали) и
-   * перезгруженный список; неудача — null + безопасное сообщение.
+   * Создать сессию: атомарно (сессия + снимок + состав + связи equipment,
+   * транзакция repository). Успех — созданная view (для перехода в детали)
+   * и перезгруженный список; неудача — null + безопасное сообщение.
    */
   createSession(draft: CreateSessionDraft): Promise<BrewSessionView | null>;
   /**
@@ -181,6 +188,9 @@ export function createBrewSessionStore(
           occurred_at: new Date().toISOString(),
           device_id: deviceId,
           op_id: opId,
+          // RB-EQ3: equipment_ids — всегда массив (пустой = «без
+          // оборудования»); порядок сохраняется для порядка вставки связи.
+          equipment_ids: draft.equipmentIds ?? [],
           ...(draft.rating !== undefined && draft.rating !== null
             ? { rating: draft.rating }
             : {}),

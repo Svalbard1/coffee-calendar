@@ -1,6 +1,9 @@
 /**
  * Repository-слой Equipment (RB-EQ1, план /tmp/coffee-calendar-rb-eq1-plan.md
- * §3.3): единственная точка доступа к таблице equipment (миграция 005).
+ * §3.3): единственная точка доступа к таблице equipment (миграция 005) и к
+ * связям приготовления ↔ equipment (brew_session_equipment, миграция 006 —
+ * RB-EQ3, только чтение listByBrewSession; запись связей — в
+ * BrewSessionRepository.create).
  *
  * Мутации — в одной транзакции db.transaction() (образец
  * inventory/recipe repository): проверка состояния и запись атомарны.
@@ -19,8 +22,10 @@
 import type { CoffeeCalendarDatabase } from '../db/database-layer';
 import type { SQLiteBindParams } from '../db/types';
 import type {
+  BrewSessionEquipmentLinkView,
   Equipment,
   EquipmentSettings,
+  EquipmentTypeCode,
   EquipmentUpdateInput,
   NewEquipmentInput,
 } from '../domain/equipment/types';
@@ -87,6 +92,25 @@ const SELECT_EQUIPMENT_DELETED_SQL =
   `SELECT ${EQUIPMENT_COLUMNS} FROM equipment`
   + ' WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id ASC';
 
+/**
+ * Связи приготовления ↔ equipment для сессии (RB-EQ3, EQ-9):
+ * JOIN equipment БЕЗ фильтра deleted_at — tombstone-оборудование видно
+ * (карточка «Удалено»). Порядок — ORDER BY bse.id ASC (UUIDv7 = порядок
+ * вставки). equipment_id — из связи; атрибуты — из equipment.
+ */
+const SELECT_BREW_SESSION_EQUIPMENT_LINKS_SQL = `
+  SELECT
+    bse.equipment_id AS equipment_id,
+    e.name AS name,
+    e.type_code AS type_code,
+    e.manufacturer AS manufacturer,
+    e.model AS model,
+    e.deleted_at AS deleted_at
+  FROM brew_session_equipment bse
+  JOIN equipment e ON e.id = bse.equipment_id
+  WHERE bse.brew_session_id = ?
+  ORDER BY bse.id ASC`;
+
 const INSERT_EQUIPMENT_SQL =
   'INSERT INTO equipment'
   + ' (id, type_code, name, manufacturer, model, purchased_at, notes, settings,'
@@ -143,6 +167,34 @@ function rowToEquipment(row: EquipmentRow): Equipment {
   };
   validateEquipment(equipment);
   return equipment;
+}
+
+/**
+ * Строка связи brew_session_equipment ↔ equipment из JOIN-SELECT (RB-EQ3).
+ * type_code — TEXT в БД, кастуется в EquipmentTypeCode (каталог валиден по
+ * инвариантам миграции 005 + доменной валидации equipment).
+ */
+interface BrewSessionEquipmentLinkRow {
+  equipment_id: string;
+  name: string;
+  type_code: string;
+  manufacturer: string | null;
+  model: string | null;
+  deleted_at: string | null;
+}
+
+/** Строка JOIN-SELECT → view-тип BrewSessionEquipmentLinkView (EQ-9). */
+function rowToBrewSessionEquipmentLinkView(
+  row: BrewSessionEquipmentLinkRow,
+): BrewSessionEquipmentLinkView {
+  return {
+    equipment_id: row.equipment_id,
+    name: row.name,
+    type_code: row.type_code as EquipmentTypeCode,
+    manufacturer: row.manufacturer,
+    model: row.model,
+    deleted_at: row.deleted_at,
+  };
 }
 
 /** settings → JSON-текст колонки (null — absence). */
@@ -386,5 +438,21 @@ export class EquipmentRepository {
       );
     }
     return rowToEquipment(row);
+  }
+
+  /**
+   * Связи equipment для приготовления (brew_session_id) — RB-EQ3, EQ-9.
+   * JOIN equipment без фильтра deleted_at: tombstone-оборудование видно
+   * (deleted_at !== null → бейдж «Удалено» в UI). Порядок — ORDER BY
+   * bse.id ASC (UUIDv7 = порядок вставки связи). Неизвестная сессия →
+   * пустой массив (связей нет). settings_snapshot в view не включается
+   * (UI показывает текущие атрибуты equipment, EQ-8).
+   */
+  async listByBrewSession(brewSessionId: string): Promise<BrewSessionEquipmentLinkView[]> {
+    const rows = await this.db.getAll<BrewSessionEquipmentLinkRow>(
+      SELECT_BREW_SESSION_EQUIPMENT_LINKS_SQL,
+      [brewSessionId],
+    );
+    return rows.map(rowToBrewSessionEquipmentLinkView);
   }
 }
