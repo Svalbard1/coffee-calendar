@@ -51,7 +51,11 @@ export type InventoryValidationErrorCode =
   | 'MOVEMENT_BREW_SESSION_ID_INVALID'
   | 'MOVEMENT_VOID_CORRECTION_REQUIRED'
   | 'MOVEMENT_VOID_SIGN_MUST_INVERT'
-  | 'MOVEMENT_VOID_OP_ID_INVALID';
+  | 'MOVEMENT_VOID_OP_ID_INVALID'
+  | 'MOVEMENT_CONSUMPTION_SIGN_INVALID'
+  | 'MOVEMENT_CONSUMPTION_BREW_SESSION_REQUIRED'
+  | 'MOVEMENT_CONSUMPTION_CORRECTION_FORBIDDEN'
+  | 'MOVEMENT_CONSUMPTION_NOTE_FORBIDDEN';
 
 export type InventoryValidationErrorDetails = Record<string, string | number | boolean | null>;
 
@@ -87,6 +91,7 @@ const MOVEMENT_TYPES: readonly InventoryMovementType[] = [
   'MOVEMENT_PURCHASE',
   'MOVEMENT_ADJUSTMENT',
   'MOVEMENT_VOID',
+  'MOVEMENT_CONSUMPTION',
 ];
 
 /** UUIDv7-идентификатор или типизированная ошибка. */
@@ -260,6 +265,17 @@ export function validateNewInventoryMovementInput(input: NewInventoryMovementInp
       { field: 'quantity_grams', value: input.quantity_grams },
     );
   }
+  // RB-CONS1: правило знака списания. brew_session_id/correction_of/note
+  // в этом входе не задаются (MOVEMENT_CONSUMPTION пишется напрямую
+  // BrewSessionRepository — см. комментарий к NewInventoryMovementInput);
+  // полный набор правил CONSUMPTION проверяет validateInventoryMovement.
+  if (input.type === 'MOVEMENT_CONSUMPTION' && input.quantity_grams >= 0) {
+    throw new InventoryValidationError(
+      'MOVEMENT_CONSUMPTION_SIGN_INVALID',
+      `MOVEMENT_CONSUMPTION: количество < 0 (списание, RB-CONS1), получено ${input.quantity_grams}`,
+      { field: 'quantity_grams', value: input.quantity_grams },
+    );
+  }
   validateNote(input);
   assertTimestamp(input.occurred_at, 'occurred_at', 'MOVEMENT_OCCURRED_AT_INVALID');
   assertUuid(input.device_id, 'device_id', 'MOVEMENT_DEVICE_ID_INVALID');
@@ -411,6 +427,38 @@ export function validateInventoryMovement(movement: InventoryMovement): void {
       'MOVEMENT_ADJUSTMENT: note обязателен (§1.4.3)',
       { field: 'note' },
     );
+  }
+  // RB-CONS1: полный набор правил MOVEMENT_CONSUMPTION при чтении
+  // (запись движений типа CONSUMPTION выполняет BrewSessionRepository).
+  if (movement.type === 'MOVEMENT_CONSUMPTION') {
+    if (movement.quantity_grams >= 0) {
+      throw new InventoryValidationError(
+        'MOVEMENT_CONSUMPTION_SIGN_INVALID',
+        `MOVEMENT_CONSUMPTION: количество < 0 (списание, RB-CONS1), получено ${movement.quantity_grams}`,
+        { field: 'quantity_grams', value: movement.quantity_grams },
+      );
+    }
+    if (movement.brew_session_id === null) {
+      throw new InventoryValidationError(
+        'MOVEMENT_CONSUMPTION_BREW_SESSION_REQUIRED',
+        'MOVEMENT_CONSUMPTION: brew_session_id обязателен (RB-CONS1, И-3)',
+        { field: 'brew_session_id' },
+      );
+    }
+    if (movement.correction_of !== null) {
+      throw new InventoryValidationError(
+        'MOVEMENT_CONSUMPTION_CORRECTION_FORBIDDEN',
+        'MOVEMENT_CONSUMPTION: correction_of запрещён (списание — первичное движение)',
+        { field: 'correction_of' },
+      );
+    }
+    if (movement.note !== null) {
+      throw new InventoryValidationError(
+        'MOVEMENT_CONSUMPTION_NOTE_FORBIDDEN',
+        'MOVEMENT_CONSUMPTION: note запрещён (note обязателен только для MOVEMENT_ADJUSTMENT)',
+        { field: 'note' },
+      );
+    }
   }
   if (movement.correction_of !== null) {
     assertUuidV7(movement.correction_of, 'correction_of', 'MOVEMENT_CORRECTION_OF_INVALID');

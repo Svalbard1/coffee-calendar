@@ -12,14 +12,16 @@
  */
 
 /**
- * Виды движений журнала в срезе RB-INV1 (§1.4).
- * MOVEMENT_CONSUMPTION (списание при чашке) — вне среза: создаётся
- * только атомарно с BrewSession (И-3), зависит от RD-B4 → D-3 (открыта).
+ * Виды движений журнала (§1.4). MOVEMENT_CONSUMPTION (списание при чашке)
+ * — RB-CONS1: создаётся только атомарно с BrewSession (И-3), знак < 0,
+ * brew_session_id обязателен; RD-B4 → D-3 закрыты решением владельца
+ * 2027-01-01 (Q1–Q4 = вариант (a)).
  */
 export type InventoryMovementType =
   | 'MOVEMENT_PURCHASE'
   | 'MOVEMENT_ADJUSTMENT'
-  | 'MOVEMENT_VOID';
+  | 'MOVEMENT_VOID'
+  | 'MOVEMENT_CONSUMPTION';
 
 /**
  * Партия кофе (класс A, §1.3.1). Purchase-факты immutable (N-12/И-13):
@@ -68,14 +70,16 @@ export interface InventoryMovement {
   readonly type: InventoryMovementType;
   /**
    * Знаковое количество, целые граммы ≠ 0 (UP-1): приход > 0,
-   * корректировка ±, компенсация — знак обратен исходному движению.
+   * корректировка ±, списание < 0 (RB-CONS1), компенсация — знак
+   * обратен исходному движению.
    */
   readonly quantity_grams: number;
   /** Время события, UTC ISO 8601 (И-14). */
   readonly occurred_at: string;
   /**
-   * Сессия заваривания (UUIDv7 | null). В срезе RB-INV1 всегда NULL:
-   * списание отложено (RD-B4 → D-3); колонка — заготовка схемы (Q4а).
+   * Сессия заваривания (UUIDv7 | null). MOVEMENT_CONSUMPTION: всегда
+   * непустой UUIDv7 (RB-CONS1); прочие виды движений среза Inventory —
+   * NULL (колонка — заготовка схемы 004, FK подключён миграцией 007).
    */
   readonly brew_session_id: string | null;
   /** op_id исходного движения (UUIDv7 | null); обязателен для MOVEMENT_VOID. */
@@ -124,8 +128,9 @@ export interface CoffeeLotMutationContext {
  * Вход записи движения. op_id — ключ идемпотентности (И-10/Б-12):
  * повторная доставка с тем же op_id не создаёт второе движение; если не
  * задан, repository-слой генерирует UUIDv7. brew_session_id и
- * correction_of в срезе не задаются вызывающим: brew_session_id всегда
- * NULL (RD-B4 отложено), correction_of заполняет voidInventoryMovement.
+ * correction_of вызывающим не задаются: correction_of заполняет
+ * voidInventoryMovement; MOVEMENT_CONSUMPTION пишется напрямую
+ * BrewSessionRepository (RB-CONS1), не через этот вход.
  */
 export interface NewInventoryMovementInput {
   readonly lot_id: string;

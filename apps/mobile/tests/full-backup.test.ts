@@ -231,6 +231,55 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
     ],
   );
 
+  // 8b. brew_log_coffee_consumption (RB-CONS1): по строке на сессию с
+  //    потреблением; cons-002 относится к tombstone-партии lot-002 (И-7).
+  await db.run(
+    'INSERT INTO brew_log_coffee_consumption (id, brew_session_id, lot_id, grams, share_bps,'
+      + ' created_at, device_id) VALUES (?,?,?,?,?,?,?)',
+    [
+      'cons-001', 'bs-001', 'lot-001', 18, 10000,
+      '2026-12-22T00:00:00.000Z', DEVICE_ID,
+    ],
+  );
+  await db.run(
+    'INSERT INTO brew_log_coffee_consumption (id, brew_session_id, lot_id, grams, share_bps,'
+      + ' created_at, device_id) VALUES (?,?,?,?,?,?,?)',
+    [
+      'cons-002', 'bs-002', 'lot-002', 30, 10000,
+      '2026-12-23T00:00:00.000Z', DEVICE_ID,
+    ],
+  );
+
+  // 8c. Движения RB-CONS1: CONSUMPTION (отрицательные, привязаны к сессиям)
+  //    и зеркальный MOVEMENT_VOID-возврат после отмены bs-002.
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-004', 'lot-001', 'MOVEMENT_CONSUMPTION', -18,
+      '2026-12-22T00:00:00.000Z', 'bs-001', null, DEVICE_ID, null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-005', 'lot-002', 'MOVEMENT_CONSUMPTION', -30,
+      '2026-12-23T00:00:00.000Z', 'bs-002', null, DEVICE_ID, null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-006', 'lot-002', 'MOVEMENT_VOID', 30,
+      '2026-12-23T00:00:00.000Z', 'bs-002', 'mov-005', DEVICE_ID, null,
+    ],
+  );
+
   // 9. equipment (RB-EQ1): eq-002 tombstone ПЕРЕД eq-001 — проверка
   //    сортировки по id ASC; name/notes с запятыми и кавычками — кейс
   //    кавычкования CSV; settings — JSON с кавычками.
@@ -363,11 +412,11 @@ async function expectBackupErrorCode(promise: Promise<unknown>, code: string): P
 }
 
 describe('buildFullBackup: пустая БД (валидный нулевой случай)', () => {
-  it('11 CSV только с заголовками; manifest валиден; архив из 12 записей', async () => {
+  it('12 CSV только с заголовками; manifest валиден; архив из 13 записей', async () => {
     const db = await createTestDb();
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
 
-    expect(result.entities.length).toBe(11);
+    expect(result.entities.length).toBe(12);
     expect(result.entities.map((entity) => entity.fileName)).toEqual(
       EXPECTED_ZIP_ORDER.slice(1),
     );
@@ -466,9 +515,10 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(lotRows[2]![10]).toBe('2026-12-25T00:00:00.000Z');
 
     // inventory_movement.csv: сортировка по op_id ASC (несмотря на порядок вставки),
-    // знаковые количества, note с запятой, correction_of.
+    // знаковые количества, note с запятой, correction_of; mov-004..mov-006 —
+    // RB-CONS1 (CONSUMPTION + зеркальный VOID-возврат с brew_session_id).
     const movementRows = parseCsv(byName.get('inventory_movement.csv')!);
-    expect(movementRows.length).toBe(4);
+    expect(movementRows.length).toBe(7);
     expect(movementRows[1]![0]).toBe('mov-001');
     expect(movementRows[1]![3]).toBe('200');
     expect(movementRows[2]![0]).toBe('mov-002');
@@ -477,6 +527,27 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(movementRows[3]![0]).toBe('mov-003');
     expect(movementRows[3]![3]).toBe('-100');
     expect(movementRows[3]![6]).toBe('mov-001'); // correction_of
+    expect(movementRows[4]![0]).toBe('mov-004');
+    expect(movementRows[4]![2]).toBe('MOVEMENT_CONSUMPTION');
+    expect(movementRows[4]![3]).toBe('-18');
+    expect(movementRows[4]![5]).toBe('bs-001'); // brew_session_id (RB-CONS1)
+    expect(movementRows[5]![0]).toBe('mov-005');
+    expect(movementRows[5]![2]).toBe('MOVEMENT_CONSUMPTION');
+    expect(movementRows[6]![0]).toBe('mov-006');
+    expect(movementRows[6]![3]).toBe('30'); // VOID-возврат: обратный знак
+    expect(movementRows[6]![6]).toBe('mov-005'); // correction_of
+
+    // brew_log_coffee_consumption.csv (RB-CONS1): сортировка по id ASC.
+    const consumptionRows = parseCsv(byName.get('brew_log_coffee_consumption.csv')!);
+    expect(consumptionRows[0]).toEqual([
+      'id', 'brew_session_id', 'lot_id', 'grams', 'share_bps', 'created_at', 'device_id',
+    ]);
+    expect(consumptionRows.length).toBe(3);
+    expect(consumptionRows[1]![0]).toBe('cons-001');
+    expect(consumptionRows[1]![3]).toBe('18');
+    expect(consumptionRows[1]![4]).toBe('10000');
+    expect(consumptionRows[2]![0]).toBe('cons-002');
+    expect(consumptionRows[2]![1]).toBe('bs-002');
 
     // equipment.csv / recipe_equipment.csv (RB-EQ1): сортировка по id ASC
     // (eq-001 до eq-002, link-001 до link-002 — несмотря на порядок вставки),

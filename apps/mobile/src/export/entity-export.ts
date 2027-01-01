@@ -2,8 +2,9 @@
  * Каталог и чтение сущностей User Export (RB-UE1, план §2 Q2-A/Q3-A;
  * решение владельца 2026-12-27).
  *
- * Состав: все 11 таблиц пользовательских данных (Q2-A + RB-EQ1:
- * equipment, recipe_equipment + RB-EQ3: brew_session_equipment). Колонки — полный
+ * Состав: все 12 таблиц пользовательских данных (Q2-A + RB-EQ1:
+ * equipment, recipe_equipment + RB-EQ3: brew_session_equipment + RB-CONS1:
+ * brew_log_coffee_consumption). Колонки — полный
  * набор схемы в порядке объявления (идентично каталогу Full Backup;
  * колонка deleted_at сохранена — фильтрация строк и фильтрация колонок
  * разделены, утверждена только фильтрация строк).
@@ -179,6 +180,18 @@ export const EXPORT_ENTITIES: readonly ExportEntityDescriptor[] = deepFreeze([
     tableName: 'brew_session_equipment',
     columns: [
       'id', 'brew_session_id', 'equipment_id', 'settings_snapshot',
+      'created_at', 'device_id',
+    ],
+    orderBy: ['id'],
+    hasTombstone: false,
+  },
+  // RB-CONS1: brew_log_coffee_consumption — строки расхода кофе сессий.
+  // Класс B, append-only (deleted_at нет) — hasTombstone: false.
+  {
+    entityName: 'brew_log_coffee_consumption',
+    tableName: 'brew_log_coffee_consumption',
+    columns: [
+      'id', 'brew_session_id', 'lot_id', 'grams', 'share_bps',
       'created_at', 'device_id',
     ],
     orderBy: ['id'],

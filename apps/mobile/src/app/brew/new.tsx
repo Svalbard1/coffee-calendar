@@ -22,15 +22,15 @@
  * pending-слот) — внутри стора. Успех → переход в детали сессии; ошибки →
  * локальный баннер + безопасное сообщение стора (describeError, §8).
  */
-import { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 
 import type { Recipe } from '../../domain/recipe/types';
-import { useBrewSessionsStore, useEquipmentStore, useRecipesStore } from '../../state/app-stores';
+import { useBrewSessionsStore, useEquipmentStore, useInventoryStore, useRecipesStore } from '../../state/app-stores';
 import type { CreateSessionDraft } from '../../state/brew-session-store';
 import { Button, Chip, EmptyState, ErrorBanner, Screen, TextField } from '../../ui/primitives';
-import { spacing, typography } from '../../ui/theme';
+import { colors, spacing, typography } from '../../ui/theme';
 
 /** Режим суммарной массы (Q4=(a), N-13). */
 type DoseMode = 'calculated' | 'manual';
@@ -83,6 +83,25 @@ export default function BrewNewScreen() {
     }, [equipment.length, equipmentLoading, loadEquipment]),
   );
 
+  // Склад (RB-CONS1): ACTIVE-партии и их остатки для выбора партий.
+  const lots = useInventoryStore((state) => state.lots);
+  const balances = useInventoryStore((state) => state.balances);
+  const inventoryLoading = useInventoryStore((state) => state.loading);
+  const loadLots = useInventoryStore((state) => state.loadList);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (lots.length === 0 && !inventoryLoading) {
+        void loadLots();
+      }
+    }, [lots.length, inventoryLoading, loadLots]),
+  );
+
+  // RD-B4: диалог подтверждения дефицита (pendingShortage из стора).
+  const pendingShortage = useBrewSessionsStore((state) => state.pendingShortage);
+  const confirmShortage = useBrewSessionsStore((state) => state.confirmShortage);
+  const cancelShortage = useBrewSessionsStore((state) => state.cancelShortage);
+
   const createSession = useBrewSessionsStore((state) => state.createSession);
   const error = useBrewSessionsStore((state) => state.error);
   const clearError = useBrewSessionsStore((state) => state.clearError);
@@ -97,6 +116,8 @@ export default function BrewNewScreen() {
   const [notes, setNotes] = useState('');
   const [selectedEquipmentIds, setSelectedEquipmentIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
+  /** RB-CONS1: выбор партии на COFFEE-компонент (position → lot_id). */
+  const [lotSelection, setLotSelection] = useState<Record<number, string>>({});
 
   /** Toggle единицы оборудования в мульти-выборе (RB-EQ3, EQ-3: 0..N). */
   function toggleEquipment(id: string): void {
@@ -107,6 +128,19 @@ export default function BrewNewScreen() {
 
   const selectedRecipe: Recipe | null =
     recipes.find((recipe) => recipe.id === recipeId) ?? null;
+
+  /** RB-CONS1: ACTIVE-партии (tombstone не предлагаются — И-7). */
+  const activeLots = useMemo(() => lots.filter((lot) => lot.deleted_at === null), [lots]);
+
+  /** RB-CONS1: COFFEE-компоненты выбранного рецепта (аллокация обязательна). */
+  const coffeeComponents = useMemo(() => {
+    if (selectedRecipe === null) {
+      return [];
+    }
+    return selectedRecipe.ingredients.filter(
+      (ingredient) => ingredient.ingredient_type === 'COFFEE',
+    );
+  }, [selectedRecipe]);
 
   /** Рассчитанная масса (только отображение): dose × порции, целые г. */
   function calculatedDoseLabel(): string {
@@ -169,6 +203,20 @@ export default function BrewNewScreen() {
       actualYieldG = parsed.value;
     }
 
+    // RB-CONS1: каждый COFFEE-компонент рецепта обязан иметь выбранную
+    // партию (§1.4.2: запись чашки без выбранной партии невозможна).
+    for (const ingredient of coffeeComponents) {
+      if (lotSelection[ingredient.position] === undefined) {
+        const label = ingredient.label ?? `компонент ${ingredient.position}`;
+        setLocalError(`Выберите партию для компонента «${label}»`);
+        return;
+      }
+    }
+    const lotAllocations = coffeeComponents.map((ingredient) => ({
+      ingredient_position: ingredient.position,
+      lot_id: lotSelection[ingredient.position],
+    }));
+
     const draft: CreateSessionDraft = {
       recipeId: selectedRecipe.id,
       servingsCount: servings.value ?? 1,
@@ -178,6 +226,7 @@ export default function BrewNewScreen() {
       totalDoseOverride,
       notes,
       equipmentIds: selectedEquipmentIds,
+      lotAllocations,
     };
 
     const view = await createSession(draft);
@@ -185,7 +234,8 @@ export default function BrewNewScreen() {
       // Успех: переход в детали созданной сессии (план §4 /brew/new).
       router.replace(`/brew/${view.id}`);
     }
-    // Неудача: безопасное сообщение стора — в error-баннере (§8).
+    // Неудача: безопасное сообщение стора — в error-баннере (§8);
+    // дефицит без подтверждения — RD-B4-диалог (pendingShortage).
   }
 
   return (
@@ -207,7 +257,12 @@ export default function BrewNewScreen() {
               key={recipe.id}
               label={recipe.name}
               selected={recipe.id === recipeId}
-              onPress={() => setRecipeId(recipe.id)}
+              onPress={() => {
+                setRecipeId(recipe.id);
+                // Смена рецепта сбрасывает выбор партий (позиции компонентов
+                // нового рецепта не обязаны совпадать со старым выбором).
+                setLotSelection({});
+              }}
             />
           ))}
         </View>
@@ -243,6 +298,45 @@ export default function BrewNewScreen() {
             placeholder="Например: 40"
             keyboardType="numeric"
           />
+        )}
+
+        {selectedRecipe !== null && (
+          <>
+            <Text style={typography.label}>КОФЕ И ПАРТИИ (RB-CONS1)</Text>
+            {activeLots.length === 0 && !inventoryLoading && (
+              <EmptyState message="Активных партий нет. Создайте партию и зафиксируйте покупку на экране «Склад»." />
+            )}
+            {coffeeComponents.map((ingredient) => (
+              <View key={ingredient.position} style={styles.lotBlock}>
+                <Text style={typography.caption}>
+                  {ingredient.label ?? `Компонент ${ingredient.position}`}
+                  {ingredient.share_bps !== undefined
+                    ? ` — ${ingredient.share_bps / 100} %`
+                    : ''}
+                </Text>
+                <View style={styles.chipRow}>
+                  {activeLots.map((lot) => (
+                    <Chip
+                      key={lot.id}
+                      label={`${lot.name} — остаток ${balances[lot.id] ?? 0} г`}
+                      selected={lotSelection[ingredient.position] === lot.id}
+                      onPress={() =>
+                        setLotSelection((prev) => ({
+                          ...prev,
+                          [ingredient.position]: lot.id,
+                        }))
+                      }
+                    />
+                  ))}
+                </View>
+              </View>
+            ))}
+            <Text style={[typography.caption, styles.mb]}>
+              Одна партия на компонент; несколько компонентов могут выбрать одну
+              партию — repository объединит их в одну строку расхода с суммой долей
+              (Q3). Дефицит партии подтверждается отдельно (RD-B4).
+            </Text>
+          </>
         )}
 
         <Text style={typography.label}>ОБОРУДОВАНИЕ (опционально)</Text>
@@ -317,6 +411,38 @@ export default function BrewNewScreen() {
           style={styles.mb}
         />
         <Button label="Отмена" variant="secondary" onPress={() => router.back()} />
+
+        {pendingShortage !== null && (
+          <Modal transparent animationType="fade" visible>
+            <View style={styles.dialogOverlay}>
+              <View style={styles.dialogCard}>
+                <Text style={typography.title}>Недостаточно кофе (RD-B4)</Text>
+                <Text style={typography.caption}>Партия: {pendingShortage.lotName}</Text>
+                <Text style={typography.caption}>
+                  Текущий остаток: {pendingShortage.balanceGrams} г
+                </Text>
+                <Text style={typography.caption}>
+                  Требуется: {pendingShortage.requiredGrams} г
+                </Text>
+                <Text style={typography.caption}>
+                  Ожидаемый остаток: {pendingShortage.resultingBalanceGrams} г
+                </Text>
+                <Text style={[typography.caption, styles.mb]}>
+                  Подтверждение разрешит перерасход одной сессии (Q1=(a)): итоговый
+                  остаток партии может стать отрицательным; новые списания на партию
+                  будут заблокированы, пока остаток не станет ≥ 0 (И-9).
+                </Text>
+                <View style={styles.dialogButtons}>
+                  <Button label="Отмена" variant="secondary" onPress={cancelShortage} />
+                  <Button
+                    label="Подтвердить расход"
+                    onPress={() => void confirmShortage()}
+                  />
+                </View>
+              </View>
+            </View>
+          </Modal>
+        )}
       </ScrollView>
     </Screen>
   );
@@ -334,7 +460,28 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     marginBottom: spacing.md,
   },
+  lotBlock: {
+    marginBottom: spacing.sm,
+  },
   mb: {
     marginBottom: spacing.md,
+  },
+  dialogOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  dialogCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: spacing.lg,
+    width: '100%',
+  },
+  dialogButtons: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
   },
 });

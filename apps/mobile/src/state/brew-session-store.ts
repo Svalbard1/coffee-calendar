@@ -21,6 +21,8 @@ import { create } from 'zustand';
 
 import type {
   BrewSessionView,
+  ConsumptionLinkView,
+  LotAllocation,
   NewBrewSessionInput,
   NewBrewVoidInput,
   RecipeSnapshot,
@@ -61,6 +63,28 @@ export interface CreateSessionDraft {
    * существование/активность — repository (EQUIPMENT_NOT_ACTIVE).
    */
   equipmentIds?: readonly string[];
+  /**
+   * Выбор партии на каждый COFFEE-компонент рецепта (RB-CONS1, Q3):
+   * ingredientPosition — позиция компонента, lotId — UUIDv7 партии.
+   * ОБЯЗАТЕЛЬНО: каждый COFFEE-компонент покрыт (LOT_ALLOCATION_REQUIRED);
+   * соответствие рецепту, существование и остаток партий проверяет
+   * repository (И-9/RD-B4); одинаковые партии сливает repository.
+   */
+  lotAllocations: readonly LotAllocation[];
+  /** Подтверждение перерасхода партии (RD-B4): true разрешает дефицит (Q1=(a)). */
+  confirmOverdraft?: boolean;
+}
+
+/**
+ * Детали дефицита партии для диалога подтверждения RD-B4 (RB-CONS1,
+ * Q1=(a)): партия, текущий остаток, требуется, ожидаемый результат.
+ */
+export interface PendingShortage {
+  readonly lotId: string;
+  readonly lotName: string;
+  readonly balanceGrams: number;
+  readonly requiredGrams: number;
+  readonly resultingBalanceGrams: number;
 }
 
 export interface BrewSessionStoreState {
@@ -79,16 +103,40 @@ export interface BrewSessionStoreState {
    * (`create:<recipeId>`, `void:<sessionId>`); слот живёт до успеха.
    */
   pendingOpIds: Record<string, string>;
+  /**
+   * RD-B4: детали дефицита партии последней неудавшейся отправки
+   * (null — диалога нет). confirmShortage() повторяет ту же отправку с
+   * confirmOverdraft=true и тем же op_id (неудачная транзакция ничего
+   * не записала — Б-12).
+   */
+  pendingShortage: PendingShortage | null;
+  /**
+   * Строки расхода кофе по сессиям (RB-CONS1): ключ — id сессии;
+   * загружаются loadConsumptionLinks при открытии экрана деталей.
+   */
+  consumptionLinks: Record<string, ConsumptionLinkView[]>;
   /** Перезагрузить список сессий. */
   loadList(): Promise<void>;
   /** Загрузить детали сессии + её снимок (D1). */
   loadDetail(id: string): Promise<void>;
+  /** Загрузить строки расхода кофе сессии (RB-CONS1; tombstone-партии видимы). */
+  loadConsumptionLinks(sessionId: string): Promise<void>;
   /**
-   * Создать сессию: атомарно (сессия + снимок + состав + связи equipment,
-   * транзакция repository). Успех — созданная view (для перехода в детали)
-   * и перезгруженный список; неудача — null + безопасное сообщение.
+   * Создать сессию: атомарно (сессия + снимок + состав + связи equipment +
+   * расход кофе, транзакция repository). Успех — созданная view (для
+   * перехода в детали) и перезгруженный список; дефицит без подтверждения
+   * (RD-B4) — null + pendingShortage (диалог, без error); прочая неудача —
+   * null + безопасное сообщение.
    */
   createSession(draft: CreateSessionDraft): Promise<BrewSessionView | null>;
+  /**
+   * Подтвердить дефицит партии (RD-B4): повторная отправка ТОГО ЖЕ черновика
+   * с confirmOverdraft=true и тем же op_id (слот Б-12 сохраняется между
+   * отправками). Без pendingShortage — no-op (null).
+   */
+  confirmShortage(): Promise<BrewSessionView | null>;
+  /** Отменить диалог RD-B4: очистить pendingShortage (отправка не повторяется). */
+  cancelShortage(): void;
   /**
    * Отменить сессию (BREW_VOID, B-8): одна строка brew_void на сессию;
    * повторная отмена отклоняется доменом (ALREADY_VOIDED). reason
@@ -140,6 +188,10 @@ export function createBrewSessionStore(
   deviceIdSource: DeviceIdSource,
   randomSource: RandomSource,
 ) {
+  // RD-B4: черновик последней неудавшейся отправки (дефицит без
+  // подтверждения). Живёт в замыкании фабрики: confirmShortage() повторяет
+  // ровно его с confirmOverdraft=true; cancelShortage()/успех — обнуляют.
+  let pendingShortageDraft: CreateSessionDraft | null = null;
   return create<BrewSessionStoreState>()((set, get) => ({
     sessions: [],
     detail: null,
@@ -147,6 +199,8 @@ export function createBrewSessionStore(
     loading: false,
     error: null,
     pendingOpIds: {},
+    pendingShortage: null,
+    consumptionLinks: {},
 
     async loadList() {
       set({ loading: true, error: null });
@@ -169,8 +223,17 @@ export function createBrewSessionStore(
       }
     },
 
+    async loadConsumptionLinks(sessionId) {
+      try {
+        const links = await repo.listConsumptionBySession(sessionId);
+        set({ consumptionLinks: { ...get().consumptionLinks, [sessionId]: [...links] } });
+      } catch (error) {
+        set({ error: describeBrewSessionError(error) });
+      }
+    },
+
     async createSession(draft) {
-      set({ loading: true, error: null });
+      set({ loading: true, error: null, pendingShortage: null });
       const slot = `create:${draft.recipeId}`;
       // Б-12: op_id генерируется один раз на отправку формы; повторная
       // отправка после неудачи использует тот же op_id (идемпотентность).
@@ -191,6 +254,11 @@ export function createBrewSessionStore(
           // RB-EQ3: equipment_ids — всегда массив (пустой = «без
           // оборудования»); порядок сохраняется для порядка вставки связи.
           equipment_ids: draft.equipmentIds ?? [],
+          // RB-CONS1: аллокации партий — обязательный массив (каждый
+          // COFFEE-компонент покрыт); confirm_overdraft — только при
+          // явном подтверждении дефицита (RD-B4).
+          lot_allocations: draft.lotAllocations,
+          ...(draft.confirmOverdraft === true ? { confirm_overdraft: true } : {}),
           ...(draft.rating !== undefined && draft.rating !== null
             ? { rating: draft.rating }
             : {}),
@@ -210,16 +278,63 @@ export function createBrewSessionStore(
 
         const session = await repo.create(input);
         // Успех: слот освобождается, список перезагружается.
+        pendingShortageDraft = null;
         set({ pendingOpIds: withoutKey(get().pendingOpIds, slot) });
         const sessions = await repo.list();
         set({ sessions, loading: false });
         return session;
       } catch (error) {
+        // RB-CONS1/RD-B4: дефицит без подтверждения — управление возвращается
+        // UI (диалог), без error-сообщения. Слот Б-12 сохраняется:
+        // confirmShortage() повторяет ту же отправку с confirmOverdraft=true
+        // и тем же op_id (неудачная транзакция ничего не записала).
+        if (
+          error instanceof BrewSessionRepositoryError
+          && error.code === 'LOT_SHORTAGE_CONFIRMATION_REQUIRED'
+          && error.details !== undefined
+        ) {
+          const details = error.details;
+          if (
+            typeof details['lot_id'] === 'string'
+            && typeof details['lot_name'] === 'string'
+            && typeof details['balance_grams'] === 'number'
+            && typeof details['required_grams'] === 'number'
+            && typeof details['resulting_balance_grams'] === 'number'
+          ) {
+            pendingShortageDraft = draft;
+            set({
+              loading: false,
+              pendingShortage: {
+                lotId: details['lot_id'],
+                lotName: details['lot_name'],
+                balanceGrams: details['balance_grams'],
+                requiredGrams: details['required_grams'],
+                resultingBalanceGrams: details['resulting_balance_grams'],
+              },
+            });
+            return null;
+          }
+        }
         // Неудача: слот сохраняется — повторная отправка использует тот же
         // op_id (Б-12); ошибка — безопасное сообщение (§8).
         set({ loading: false, error: describeBrewSessionError(error) });
         return null;
       }
+    },
+
+    async confirmShortage() {
+      const draft = pendingShortageDraft;
+      if (draft === null) {
+        return null;
+      }
+      // Повторная отправка ТОГО ЖЕ черновика с подтверждением перерасхода;
+      // op_id берётся из слота Б-12 (не меняется между отправками).
+      return get().createSession({ ...draft, confirmOverdraft: true });
+    },
+
+    cancelShortage() {
+      pendingShortageDraft = null;
+      set({ pendingShortage: null });
     },
 
     async voidSession(sessionId, reason) {

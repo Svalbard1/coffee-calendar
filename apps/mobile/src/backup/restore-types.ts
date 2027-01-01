@@ -2,11 +2,11 @@
  * Спецификации формата Full Restore (RB-BK2, план §3.2–3.3).
  *
  * Единственный источник истины для reverse-операции RB-BK1:
- * - состав и типы колонок 11 сущностей (паритет с BACKUP_ENTITIES
+ * - состав и типы колонок 12 сущностей (паритет с BACKUP_ENTITIES
  *   фиксируется тестом restore-parity — дрейф каталога невозможен);
- * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005/006);
+ * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005/006/007);
  * - порядок удаления при замене (обратный топологическому);
- * - точные DDL 10 DELETE-триггеров (копии миграций 002/003/004/005/006 —
+ * - точные DDL 11 DELETE-триггеров (копии миграций 002/003/004/005/006/007 —
  *   restore снимает и восстанавливает их на время транзакции, LO-6);
  * - спецификации связей (FK-препроверка ДО применения, LO-6).
  *
@@ -268,6 +268,24 @@ export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
       { name: 'device_id', type: 'text', nullable: false },
     ],
   },
+  // RB-CONS1: brew_log_coffee_consumption — в конце топологического
+  // порядка импорта (строка расхода ссылается на brew_session и
+  // coffee_lot, которые импортируются раньше). grams/share_bps — целые
+  // (UP-1/И-12), тип формата 'integer'.
+  {
+    table: 'brew_log_coffee_consumption',
+    csvFile: 'brew_log_coffee_consumption.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'brew_session_id', type: 'text', nullable: false },
+      { name: 'lot_id', type: 'text', nullable: false },
+      { name: 'grams', type: 'integer', nullable: false },
+      { name: 'share_bps', type: 'integer', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'device_id', type: 'text', nullable: false },
+    ],
+  },
 ];
 
 /**
@@ -278,23 +296,31 @@ export const RESTORE_DELETE_ORDER: readonly string[] = [
   'recipe_snapshot_ingredient',
   'recipe_snapshot',
   'brew_void',
-  // RB-EQ3: потомок brew_session_equipment удаляется раньше родителей
-  // brew_session и equipment (FK RESTRICT).
+  // RB-CONS1: дети brew_session и coffee_lot удаляются раньше родителей
+  // (FK RESTRICT). inventory_movement перемещена до brew_session: после
+  // rebuild в миграции 007 у неё появился FK brew_session_id →
+  // brew_session(id), поэтому старое удаление после brew_session
+  // нарушало RESTRICT. brew_log_coffee_consumption — ребёнок обоих
+  // родителей (brew_session и coffee_lot).
+  'brew_log_coffee_consumption',
+  'inventory_movement',
   'brew_session_equipment',
   'brew_session',
   'recipe_ingredient',
   'recipe_equipment',
   'recipe',
-  'inventory_movement',
   'coffee_lot',
   'equipment',
 ];
 
 /**
- * Связи FK-графа схемы (002/003/004/005/006) для пре-проверки ДО применения (LO-6).
- * ВНИМАНИЕ: recipe_snapshot.recipe_id и inventory_movement.brew_session_id
- * — БЕЗ FK в схеме (D2 / заготовка RD-B4): в этот список НЕ входят,
- * импортируются дословно без проверки принадлежности.
+ * Связи FK-графа схемы (002/003/004/005/006/007) для пре-проверки ДО
+ * применения (LO-6). ВНИМАНИЕ: recipe_snapshot.recipe_id — БЕЗ FK в
+ * схеме (D2): в этот список НЕ входит, импортируется дословно без
+ * проверки принадлежности. RB-CONS1/миграция 007: у
+ * inventory_movement.brew_session_id появился FK → brew_session(id)
+ * (rebuild таблицы), колонка NULL-допустима — validateRelations
+ * пропускает null-значения (FK не проверяется для NULL).
  */
 export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
   { childTable: 'recipe_ingredient', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
@@ -303,19 +329,25 @@ export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
   { childTable: 'recipe_snapshot_ingredient', childColumn: 'snapshot_id', parentTable: 'recipe_snapshot', parentColumn: 'id' },
   { childTable: 'brew_void', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
   { childTable: 'inventory_movement', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
+  // RB-CONS1: FK после rebuild 007 (NULL допустим — пропускается).
+  { childTable: 'inventory_movement', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
   { childTable: 'recipe_equipment', childColumn: 'recipe_id', parentTable: 'recipe', parentColumn: 'id' },
   { childTable: 'recipe_equipment', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
   // RB-EQ3: brew_session_equipment — 2 FK (brew_session, equipment).
   { childTable: 'brew_session_equipment', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
   { childTable: 'brew_session_equipment', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
+  // RB-CONS1: brew_log_coffee_consumption — 2 FK (brew_session,
+  // coffee_lot), оба RESTRICT.
+  { childTable: 'brew_log_coffee_consumption', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
+  { childTable: 'brew_log_coffee_consumption', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
 ];
 
 /**
- * Имена 10 DELETE-триггеров запрета физического удаления (002/003/004/005/006).
- * Restore снимает их на время транзакции и восстанавливает после DELETE
- * (LO-6: полная замена активных данных; триггеры защищают от
- * непреднамеренного удаления, а restore — намеренная утверждённая
- * операция владельца).
+ * Имена 11 DELETE-триггеров запрета физического удаления
+ * (002/003/004/005/006/007). Restore снимает их на время транзакции
+ * и восстанавливает после DELETE (LO-6: полная замена активных данных;
+ * триггеры защищают от непреднамеренного удаления, а restore —
+ * намеренная утверждённая операция владельца).
  */
 export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'recipe_no_physical_delete',
@@ -328,6 +360,7 @@ export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'equipment_no_physical_delete',
   'recipe_equipment_no_physical_delete',
   'brew_session_equipment_no_physical_delete',
+  'brew_log_coffee_consumption_no_physical_delete',
 ];
 
 /**
@@ -385,5 +418,11 @@ export const RESTORE_DELETE_TRIGGER_DDL: readonly string[] = [
     + ' BEFORE DELETE ON brew_session_equipment'
     + ' BEGIN'
     + "   SELECT RAISE(ABORT, 'физическое удаление brew_session_equipment запрещено (append-only, О-5); связь фиксирует использование оборудования при создании сессии (RB-EQ3)');"
+    + ' END',
+  // RB-CONS1: копия DDL миграции 007 (дословно).
+  'CREATE TRIGGER IF NOT EXISTS brew_log_coffee_consumption_no_physical_delete'
+    + ' BEFORE DELETE ON brew_log_coffee_consumption'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'удаление brew_log_coffee_consumption запрещено (append-only, RB-CONS1); возврат расхода фиксируется MOVEMENT_VOID в журнале inventory_movement');"
     + ' END',
 ];

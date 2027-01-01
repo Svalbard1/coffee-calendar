@@ -225,9 +225,9 @@ describe('Миграция 004 (Inventory): применение v3→v4 на с
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(6);
+    expect(result.userVersion).toBe(7);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(6);
+    expect(await readUserVersion(executor)).toBe(7);
   });
 });
 

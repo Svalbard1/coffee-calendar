@@ -96,20 +96,20 @@ describe('createCoffeeLot: валидация входа и контекста',
     expect(lot.currency).toBe('RUB');
   });
 
-  it('name: пустая и состоящая из пробелов строки отклоняются', () => {
-    expectValidationCode(
+  it('name: пустая и состоящая из пробелов строки отклоняются', async () => {
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ name: '' }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_NAME_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ name: '   ' }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_NAME_INVALID',
     );
   });
 
-  it('purchase_weight_g: 0, отрицательное, float и не-число отклоняются (UP-1)', () => {
+  it('purchase_weight_g: 0, отрицательное, float и не-число отклоняются (UP-1)', async () => {
     for (const weight of [0, -100, 1.5, Number.NaN, '1000']) {
-      expectValidationCode(
+      await expectValidationCode(
         () => createCoffeeLot(
           makeLotInput({ purchase_weight_g: weight as number }),
           { lotId: LOT_ID, nowIso: NOW_ISO },
@@ -119,56 +119,56 @@ describe('createCoffeeLot: валидация входа и контекста',
     }
   });
 
-  it('purchase_price: отрицательное и float отклоняются (И-13)', () => {
-    expectValidationCode(
+  it('purchase_price: отрицательное и float отклоняются (И-13)', async () => {
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ purchase_price: -1 }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_PRICE_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ purchase_price: 1.5 }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_PRICE_INVALID',
     );
   });
 
-  it('discount/shipping: отрицательные значения отклоняются (И-13)', () => {
-    expectValidationCode(
+  it('discount/shipping: отрицательные значения отклоняются (И-13)', async () => {
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ discount: -1 }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_DISCOUNT_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput({ shipping: -0.5 }), { lotId: LOT_ID, nowIso: NOW_ISO }),
       'LOT_SHIPPING_INVALID',
     );
   });
 
-  it('currency: не-ISO 4217 отклоняется (строчные, короткий/длинный код)', () => {
+  it('currency: не-ISO 4217 отклоняется (строчные, короткий/длинный код)', async () => {
     for (const currency of ['rub', 'RU', 'RUBX', '123', '']) {
-      expectValidationCode(
+      await expectValidationCode(
         () => createCoffeeLot(makeLotInput({ currency }), { lotId: LOT_ID, nowIso: NOW_ISO }),
         'LOT_CURRENCY_INVALID',
       );
     }
   });
 
-  it('purchased_at: не-UTC и не-ISO отклоняются (И-14)', () => {
+  it('purchased_at: не-UTC и не-ISO отклоняются (И-14)', async () => {
     for (const purchasedAt of ['2026-12-26T10:00:00', '2026-12-26 10:00:00Z', 'вчера', '']) {
-      expectValidationCode(
+      await expectValidationCode(
         () => createCoffeeLot(makeLotInput({ purchased_at: purchasedAt }), { lotId: LOT_ID, nowIso: NOW_ISO }),
         'LOT_PURCHASED_AT_INVALID',
       );
     }
   });
 
-  it('контекст: lotId не-UUIDv7 (включая UUIDv4) и не-UTC nowIso отклоняются', () => {
-    expectValidationCode(
+  it('контекст: lotId не-UUIDv7 (включая UUIDv4) и не-UTC nowIso отклоняются', async () => {
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput(), { lotId: DEVICE_ID, nowIso: NOW_ISO }),
       'LOT_ID_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput(), { lotId: 'не-uuid', nowIso: NOW_ISO }),
       'LOT_ID_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createCoffeeLot(makeLotInput(), { lotId: LOT_ID, nowIso: '2026-12-26T10:00:00' }),
       'LOT_TIMESTAMP_INVALID',
     );
@@ -193,9 +193,9 @@ describe('updateCoffeeLot/deleteCoffeeLot: мутации класса A', () =>
     expect(updated.deleted_at).toBeNull();
   });
 
-  it('update: пустое имя отклоняется', () => {
+  it('update: пустое имя отклоняется', async () => {
     const lot = createCoffeeLot(makeLotInput(), { lotId: LOT_ID, nowIso: NOW_ISO });
-    expectValidationCode(
+    await expectValidationCode(
       () => updateCoffeeLot(lot, { name: '' }, { nowIso: LATER_ISO }),
       'LOT_NAME_INVALID',
     );
@@ -225,18 +225,18 @@ describe('createInventoryMovement: валидация входа (§1.3.2/§1.4)
     expect(movement.device_id).toBe(DEVICE_ID);
   });
 
-  it('MOVEMENT_PURCHASE: количество 0 и отрицательное отклоняются (§1.4.1)', () => {
+  it('MOVEMENT_PURCHASE: количество 0 и отрицательное отклоняются (§1.4.1)', async () => {
     for (const quantity of [0, -100]) {
-      expectValidationCode(
+      await expectValidationCode(
         () => createInventoryMovement(makeMovementInput({ quantity_grams: quantity }), { opId: OP_ID }),
         'MOVEMENT_QUANTITY_INVALID',
       );
     }
   });
 
-  it('quantity_grams: float и не-число отклоняются (UP-1)', () => {
+  it('quantity_grams: float и не-число отклоняются (UP-1)', async () => {
     for (const quantity of [1.5, Number.NaN, '1000']) {
-      expectValidationCode(
+      await expectValidationCode(
         () => createInventoryMovement(
           makeMovementInput({ quantity_grams: quantity as number }),
           { opId: OP_ID },
@@ -246,15 +246,15 @@ describe('createInventoryMovement: валидация входа (§1.3.2/§1.4)
     }
   });
 
-  it('MOVEMENT_ADJUSTMENT: note обязателен; пустой/пробельный note → NOTE_REQUIRED (§1.4.3)', () => {
-    expectValidationCode(
+  it('MOVEMENT_ADJUSTMENT: note обязателен; пустой/пробельный note → NOTE_REQUIRED (§1.4.3)', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(
         makeMovementInput({ type: 'MOVEMENT_ADJUSTMENT', quantity_grams: -250 }),
         { opId: OP_ID },
       ),
       'MOVEMENT_NOTE_REQUIRED',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createInventoryMovement(
         makeMovementInput({ type: 'MOVEMENT_ADJUSTMENT', quantity_grams: -250, note: '  ' }),
         { opId: OP_ID },
@@ -269,26 +269,26 @@ describe('createInventoryMovement: валидация входа (§1.3.2/§1.4)
     expect(adjustment.quantity_grams).toBe(-250);
   });
 
-  it('note у прочих типов опционален, но непустой: "" → MOVEMENT_NOTE_INVALID', () => {
-    expectValidationCode(
+  it('note у прочих типов опционален, но непустой: "" → MOVEMENT_NOTE_INVALID', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ note: '' }), { opId: OP_ID }),
       'MOVEMENT_NOTE_INVALID',
     );
   });
 
-  it('lot_id: UUIDv4 и не-UUID отклоняются (N-9: требуется UUIDv7)', () => {
-    expectValidationCode(
+  it('lot_id: UUIDv4 и не-UUID отклоняются (N-9: требуется UUIDv7)', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ lot_id: DEVICE_ID }), { opId: OP_ID }),
       'MOVEMENT_LOT_ID_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ lot_id: 'плохой' }), { opId: OP_ID }),
       'MOVEMENT_LOT_ID_INVALID',
     );
   });
 
-  it('device_id: не-UUID отклоняется; UUIDv4 допустим (B-11)', () => {
-    expectValidationCode(
+  it('device_id: не-UUID отклоняется; UUIDv4 допустим (B-11)', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ device_id: 'bad' }), { opId: OP_ID }),
       'MOVEMENT_DEVICE_ID_INVALID',
     );
@@ -299,26 +299,27 @@ describe('createInventoryMovement: валидация входа (§1.3.2/§1.4)
     expect(movement.device_id).toBe(DEVICE_ID);
   });
 
-  it('occurred_at: не-UTC отклоняется (И-14); type: неизвестный отклоняется (§1.4)', () => {
-    expectValidationCode(
+  it('occurred_at: не-UTC отклоняется (И-14); type: неизвестный отклоняется (§1.4)', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ occurred_at: '2026-12-26T10:00:00' }), { opId: OP_ID }),
       'MOVEMENT_OCCURRED_AT_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createInventoryMovement(
         makeMovementInput({ type: 'MOVEMENT_CONSUMPTION' as NewInventoryMovementInput['type'] }),
         { opId: OP_ID },
       ),
-      'MOVEMENT_TYPE_INVALID',
+      // RB-CONS1: CONSUMPTION — допустимый тип; положительная масса отклоняется правилом знака.
+      'MOVEMENT_CONSUMPTION_SIGN_INVALID',
     );
   });
 
-  it('op_id: не-UUIDv7 отклоняется (вход и контекст)', () => {
-    expectValidationCode(
+  it('op_id: не-UUIDv7 отклоняется (вход и контекст)', async () => {
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput({ op_id: DEVICE_ID }), { opId: OP_ID }),
       'MOVEMENT_OP_ID_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => createInventoryMovement(makeMovementInput(), { opId: 'плохой' }),
       'MOVEMENT_OP_ID_INVALID',
     );
@@ -344,17 +345,17 @@ describe('voidInventoryMovement: компенсация (§1.4.4/§1.8)', () => 
     expect(voidMovement.brew_session_id).toBeNull();
   });
 
-  it('знак не обратен исходному → отклоняется', () => {
+  it('знак не обратен исходному → отклоняется', async () => {
     const source = purchaseMovement(OP_ID, 1000);
-    expectValidationCode(
+    await expectValidationCode(
       () => voidInventoryMovement(source, makeVoidInput({ quantity_grams: 500 }), { opId: OP_ID_2 }),
       'MOVEMENT_VOID_SIGN_MUST_INVERT',
     );
   });
 
-  it('op_id компенсации совпадает с op_id исходного движения → отклоняется', () => {
+  it('op_id компенсации совпадает с op_id исходного движения → отклоняется', async () => {
     const source = purchaseMovement(OP_ID, 1000);
-    expectValidationCode(
+    await expectValidationCode(
       () => voidInventoryMovement(source, makeVoidInput({ quantity_grams: -1000 }), { opId: OP_ID }),
       'MOVEMENT_VOID_OP_ID_INVALID',
     );
@@ -394,7 +395,7 @@ describe('validateCoffeeLot/validateInventoryMovement: гидратация из
     expect(() => validateCoffeeLot({ ...lot, version: 0 })).toThrow(InventoryValidationError);
   });
 
-  it('MOVEMENT_VOID без correction_of отклоняется (правило уровня модели)', () => {
+  it('MOVEMENT_VOID без correction_of отклоняется (правило уровня модели)', async () => {
     const movement: InventoryMovement = {
       op_id: OP_ID,
       lot_id: LOT_ID,
@@ -406,31 +407,31 @@ describe('validateCoffeeLot/validateInventoryMovement: гидратация из
       device_id: DEVICE_ID,
       note: null,
     };
-    expectValidationCode(() => validateInventoryMovement(movement), 'MOVEMENT_VOID_CORRECTION_REQUIRED');
+    await expectValidationCode(() => validateInventoryMovement(movement), 'MOVEMENT_VOID_CORRECTION_REQUIRED');
   });
 
-  it('MOVEMENT_ADJUSTMENT без note отклоняется; пустой note — MOVEMENT_NOTE_INVALID', () => {
+  it('MOVEMENT_ADJUSTMENT без note отклоняется; пустой note — MOVEMENT_NOTE_INVALID', async () => {
     const base = createInventoryMovement(
       makeMovementInput({ type: 'MOVEMENT_ADJUSTMENT', quantity_grams: -250, note: 'пересчёт' }),
       { opId: OP_ID },
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => validateInventoryMovement({ ...base, note: null }),
       'MOVEMENT_NOTE_REQUIRED',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => validateInventoryMovement({ ...base, note: '' }),
       'MOVEMENT_NOTE_INVALID',
     );
   });
 
-  it('correction_of/brew_session_id не-UUIDv7 отклоняются', () => {
+  it('correction_of/brew_session_id не-UUIDv7 отклоняются', async () => {
     const movement = createInventoryMovement(makeMovementInput(), { opId: OP_ID });
-    expectValidationCode(
+    await expectValidationCode(
       () => validateInventoryMovement({ ...movement, correction_of: DEVICE_ID }),
       'MOVEMENT_CORRECTION_OF_INVALID',
     );
-    expectValidationCode(
+    await expectValidationCode(
       () => validateInventoryMovement({ ...movement, brew_session_id: 'плохой' }),
       'MOVEMENT_BREW_SESSION_ID_INVALID',
     );
@@ -473,9 +474,9 @@ describe('calculateBalance: остаток = SUM (И-1/§1.6.1)', () => {
     expect(calculateBalance([source, voidMovement])).toBe(0);
   });
 
-  it('не-целое quantity_grams в журнале отклоняется (UP-1)', () => {
+  it('не-целое quantity_grams в журнале отклоняется (UP-1)', async () => {
     const good = movement(OP_ID, 1000);
     const corrupted = { ...good, quantity_grams: 1.5 };
-    expectValidationCode(() => calculateBalance([corrupted]), 'MOVEMENT_QUANTITY_INVALID');
+    await expectValidationCode(() => calculateBalance([corrupted]), 'MOVEMENT_QUANTITY_INVALID');
   });
 });

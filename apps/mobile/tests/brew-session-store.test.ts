@@ -175,6 +175,28 @@ async function countRows(db: CoffeeCalendarDatabase, table: string): Promise<num
   return Number(row === null ? -1 : row['cnt']);
 }
 
+const COFFEE_LOT_ID = '018f3b2e-7c4a-7abc-8cde-f01234567810';
+
+/**
+ * RB-CONS1: сеет партию с покупкой — аллокации COFFEE-компонентов требуют
+ * существующую партию с остатком (И-9).
+ */
+async function seedCoffeeLot(db: CoffeeCalendarDatabase, lotId: string = COFFEE_LOT_ID): Promise<void> {
+  await db.run(
+    'INSERT INTO coffee_lot (id, name, purchase_weight_g, purchase_price, discount, shipping,'
+      + ' currency, purchased_at, version, updated_at, deleted_at)'
+      + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [lotId, 'Тестовая партия', 1000, 0, 0, 0, 'RUB', NOW_ISO, 1, NOW_ISO, null],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams, occurred_at,'
+      + ' brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [`op-seed-${lotId}`, lotId, 'MOVEMENT_PURCHASE', 1000, NOW_ISO, null, null, DEVICE_ID, null],
+  );
+}
+
+
 describe('brew-session-store — состояние, создание сессии', () => {
   it('начальное состояние: пустые список/детали, ошибок нет, слотов нет', async () => {
     const { store } = await createTestContext();
@@ -190,11 +212,13 @@ describe('brew-session-store — состояние, создание сесси
   it('createSession: сессия + снимок одной транзакцией; Q2=(a) occurred_at ≈ время отправки', async () => {
     const { db, recipes, store, deviceIdStore } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
 
     const beforeMs = Date.now();
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const afterMs = Date.now();
 
@@ -229,6 +253,7 @@ describe('brew-session-store — состояние, создание сесси
   it('createSession: ручная масса (Q4=(a)), рейтинг, фактические поля, заметка', async () => {
     const { db, recipes, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
 
     const view = await store.getState().createSession({
       recipeId: recipe.id,
@@ -238,6 +263,7 @@ describe('brew-session-store — состояние, создание сесси
       actualYieldG: 500,
       totalDoseOverride: 55,
       notes: 'Зерно вышло на последнюю треть',
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
 
     expect(view).not.toBeNull();
@@ -254,12 +280,14 @@ describe('brew-session-store — состояние, создание сесси
   it('createSession: equipmentIds пробрасываются в связи (RB-EQ3)', async () => {
     const { db, recipes, equipment, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const eq = await equipment.createEquipment(makeEquipmentInput());
 
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
       equipmentIds: [eq.id],
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
 
     expect(view).not.toBeNull();
@@ -277,6 +305,7 @@ describe('brew-session-store — состояние, создание сесси
       recipeId: recipe.id,
       servingsCount: 1,
       equipmentIds: [eq.id],
+      lotAllocations: [],
     });
 
     expect(view).toBeNull();
@@ -293,6 +322,7 @@ describe('brew-session-store — состояние, создание сесси
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 0,
+      lotAllocations: [],
     });
     expect(view).toBeNull();
     expect(store.getState().error).toContain('SERVINGS_COUNT_INVALID');
@@ -307,12 +337,14 @@ describe('brew-session-store — состояние, создание сесси
       ),
     });
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const slot = `create:${recipe.id}`;
 
     // Первая отправка: INSERT сессии падает → null, слот хранит op_id.
     const first = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     expect(first).toBeNull();
     expect(store.getState().error).toBe('Непредвиденная ошибка; повторите попытку.');
@@ -325,6 +357,7 @@ describe('brew-session-store — состояние, создание сесси
     const retry = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     expect(retry).not.toBeNull();
     expect(store.getState().pendingOpIds[slot]).toBeUndefined();
@@ -345,6 +378,7 @@ describe('brew-session-store — состояние, создание сесси
         storeRandomSource: fixedRandom,
       });
       const recipe = await recipes.create(makeRecipeInput());
+      await seedCoffeeLot(db);
 
       // Сессия, созданная напрямую с op_id стора (занята «другой
       // отправкой» с теми же данными) — повторная доставка стора не
@@ -356,11 +390,13 @@ describe('brew-session-store — состояние, создание сесси
         occurred_at: NOW_ISO,
         device_id: DEVICE_ID,
         op_id: occupiedOpId,
+        lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
       });
 
       const view = await store.getState().createSession({
         recipeId: recipe.id,
         servingsCount: 1,
+        lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
       });
       expect(view).not.toBeNull();
       expect((view as NonNullable<typeof view>).id).toBeDefined();
@@ -374,26 +410,30 @@ describe('brew-session-store — состояние, создание сесси
 
 describe('brew-session-store — список и детали', () => {
   it('loadList: порядок occurred_at DESC, id DESC (repository.list())', async () => {
-    const { recipes, repo, store } = await createTestContext();
+    const { db, recipes, repo, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
 
     await repo.create({
       recipe_id: recipe.id,
       servings_count: 1,
       occurred_at: '2026-12-24T08:00:00.000Z',
       device_id: DEVICE_ID,
+      lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     await repo.create({
       recipe_id: recipe.id,
       servings_count: 1,
       occurred_at: '2026-12-26T08:00:00.000Z',
       device_id: DEVICE_ID,
+      lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     await repo.create({
       recipe_id: recipe.id,
       servings_count: 1,
       occurred_at: '2026-12-25T08:00:00.000Z',
       device_id: DEVICE_ID,
+      lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
 
     await store.getState().loadList();
@@ -406,20 +446,23 @@ describe('brew-session-store — список и детали', () => {
   });
 
   it('loadList: равные occurred_at → id DESC', async () => {
-    const { recipes, repo, store } = await createTestContext();
+    const { db, recipes, repo, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
 
     const first = await repo.create({
       recipe_id: recipe.id,
       servings_count: 1,
       occurred_at: NOW_ISO,
       device_id: DEVICE_ID,
+      lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const second = await repo.create({
       recipe_id: recipe.id,
       servings_count: 1,
       occurred_at: NOW_ISO,
       device_id: DEVICE_ID,
+      lot_allocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
 
     await store.getState().loadList();
@@ -429,11 +472,13 @@ describe('brew-session-store — список и детали', () => {
   });
 
   it('loadDetail: детали + снимок; снимок независим от правки рецепта (D1/RD-B3)', async () => {
-    const { recipes, store } = await createTestContext();
+    const { db, recipes, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const sessionId = (view as NonNullable<typeof view>).id;
 
@@ -470,9 +515,11 @@ describe('brew-session-store — отмена (BREW_VOID, B-8)', () => {
   it('voidSession: voided=true, void_occurred_at зафиксирован, reason сохранён', async () => {
     const { db, recipes, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const sessionId = (view as NonNullable<typeof view>).id;
     await store.getState().loadDetail(sessionId);
@@ -501,9 +548,11 @@ describe('brew-session-store — отмена (BREW_VOID, B-8)', () => {
   it('voidSession: пустая причина → reason null (опциональность)', async () => {
     const { db, recipes, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const sessionId = (view as NonNullable<typeof view>).id;
 
@@ -519,9 +568,11 @@ describe('brew-session-store — отмена (BREW_VOID, B-8)', () => {
   it('voidSession: повторная отмена → ALREADY_VOIDED, строка brew_void одна (B-8)', async () => {
     const { db, recipes, store } = await createTestContext();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const sessionId = (view as NonNullable<typeof view>).id;
 
@@ -543,9 +594,11 @@ describe('brew-session-store — отмена (BREW_VOID, B-8)', () => {
       ),
     });
     const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
     const view = await store.getState().createSession({
       recipeId: recipe.id,
       servingsCount: 1,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
     });
     const sessionId = (view as NonNullable<typeof view>).id;
     const slot = `void:${sessionId}`;

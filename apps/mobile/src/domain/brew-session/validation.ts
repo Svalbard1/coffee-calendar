@@ -54,6 +54,7 @@ export type BrewSessionValidationErrorCode =
   | 'DEVICE_ID_INVALID'
   | 'EQUIPMENT_IDS_INVALID'
   | 'EQUIPMENT_IDS_DUPLICATE'
+  | 'LOT_ALLOCATIONS_INVALID'
   | 'SERVINGS_COUNT_INVALID'
   | 'TOTAL_DOSE_INVALID'
   | 'RATING_INVALID'
@@ -272,6 +273,56 @@ export function validateNewBrewSessionInput(input: NewBrewSessionInput): void {
       }
       seenEquipmentIds.add(equipmentId);
     }
+  }
+
+  // RB-CONS1: lot_allocations — обязательный массив (рецепт всегда имеет
+  // ≥ 1 COFFEE-компонент, Р-2/Р-3; §1.4.2: запись чашки без выбранной
+  // партии невозможна). Здесь — только структурная проверка (позиция
+  // целая ≥ 1, lot_id UUIDv7, отсутствие дублей позиций); соответствие
+  // COFFEE-компонентам рецепта, существование и остаток партий
+  // проверяет repository-слой (ему известны рецепт и журнал).
+  if (!Array.isArray(input.lot_allocations)) {
+    throw new BrewSessionValidationError(
+      'LOT_ALLOCATIONS_INVALID',
+      'lot_allocations: требуется массив аллокаций партий (RB-CONS1)',
+      { field: 'lot_allocations' },
+    );
+  }
+  const seenAllocationPositions = new Set<number>();
+  for (const allocation of input.lot_allocations) {
+    if (allocation === null || typeof allocation !== 'object') {
+      throw new BrewSessionValidationError(
+        'LOT_ALLOCATIONS_INVALID',
+        'lot_allocations: элемент — объект { ingredient_position, lot_id }',
+        { field: 'lot_allocations' },
+      );
+    }
+    if (
+      typeof allocation.ingredient_position !== 'number'
+      || !Number.isInteger(allocation.ingredient_position)
+      || allocation.ingredient_position < 1
+    ) {
+      throw new BrewSessionValidationError(
+        'LOT_ALLOCATIONS_INVALID',
+        `lot_allocations: ingredient_position — целое >= 1, получено ${String(allocation.ingredient_position)}`,
+        { field: 'lot_allocations', ingredient_position: allocation.ingredient_position ?? null },
+      );
+    }
+    if (typeof allocation.lot_id !== 'string' || !UUID_V7_RE.test(allocation.lot_id)) {
+      throw new BrewSessionValidationError(
+        'LOT_ALLOCATIONS_INVALID',
+        'lot_allocations: lot_id — UUIDv7 (N-9)',
+        { field: 'lot_allocations', ingredient_position: allocation.ingredient_position },
+      );
+    }
+    if (seenAllocationPositions.has(allocation.ingredient_position)) {
+      throw new BrewSessionValidationError(
+        'LOT_ALLOCATIONS_INVALID',
+        `lot_allocations: дубликат позиции компонента ${allocation.ingredient_position}`,
+        { field: 'lot_allocations', ingredient_position: allocation.ingredient_position },
+      );
+    }
+    seenAllocationPositions.add(allocation.ingredient_position);
   }
 
   assertOptionalText(input.notes, 'TEXT_FIELD_INVALID', 'notes');

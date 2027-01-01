@@ -261,6 +261,42 @@ describe('InventoryRepository.recordMovement (§1.3.2, Б-12, И-2)', () => {
     expect(await repo.getBalance(lot.id)).toBe(1000);
   });
 
+  it('MOVEMENT_CONSUMPTION участвует в SUM-остатке; перерасход → отрицательный остаток (RB-CONS1, И-9)', async () => {
+    const { db, repo } = await createTestRepo();
+    const lot = await repo.createLot(makeLotInput());
+    await repo.recordMovement(makeMovementInput(lot.id, { op_id: OP_1 })); // +1000
+
+    // CONSUMPTION пишется напрямую (NewInventoryMovementInput не несёт
+    // brew_session_id), поэтому сеем сессию-родителя и вставку SQL.
+    await db.run(
+      'INSERT INTO recipe (id, name, method_code, dose_per_serving_g, status, created_at, updated_at, version)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['018f3b2e-7c4a-7abc-8cde-f01234567821', 'Рецепт', 'V60', 18, 'ACTIVE', NOW_ISO, NOW_ISO, 1],
+    );
+    await db.run(
+      'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count, total_dose, occurred_at, created_at, device_id)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ['018f3b2e-7c4a-7abc-8cde-f01234567820', 'op-seed-session', '018f3b2e-7c4a-7abc-8cde-f01234567821', 'V60', 1, 18, NOW_ISO, NOW_ISO, DEVICE_ID],
+    );
+    const insertConsumption = async (opId: string, grams: number): Promise<void> => {
+      await db.run(
+        'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams, occurred_at,'
+          + ' brew_session_id, correction_of, device_id, note)'
+          + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [opId, lot.id, 'MOVEMENT_CONSUMPTION', grams, NOW_ISO, '018f3b2e-7c4a-7abc-8cde-f01234567820', null, DEVICE_ID, null],
+      );
+    };
+    await insertConsumption(OP_2, -18);
+    expect(await repo.getBalance(lot.id)).toBe(982);
+
+    // Перерасход: журнал фиксирует факт — остаток уходит в минус (И-9).
+    await insertConsumption(OP_3, -1200);
+    expect(await repo.getBalance(lot.id)).toBe(-218);
+
+    const movements = await repo.listMovements(lot.id);
+    expect(movements.map((movement) => movement.type)).toContain('MOVEMENT_CONSUMPTION');
+  });
+
   it('идемпотентность Б-12: повтор с тем же op_id и тем же запросом → то же движение, COUNT = 1', async () => {
     const { db, repo } = await createTestRepo();
     const lot = await repo.createLot(makeLotInput());
@@ -333,7 +369,7 @@ describe('InventoryRepository.recordMovement (§1.3.2, Б-12, И-2)', () => {
       // Cipher-пробы обслуживает ScriptedExecutor; FailOnSqlExecutor ловит
       // реальный INSERT.
       createExecutor: async () => new ScriptedExecutor(
-        new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO inventory_movement', 1),
+        new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO inventory_movement (', 1),
         { cipherVersion: '4.5.7', probes: ['readable', 'readable'] },
       ),
       lockTimeoutMs: 1000,
@@ -498,7 +534,7 @@ describe('InventoryRepository.createLotWithPurchase (RB-UI3, Q1=(a))', () => {
       // Cipher-пробы обслуживает ScriptedExecutor; FailOnSqlExecutor ловит
       // реальный INSERT движения внутри композитной транзакции.
       createExecutor: async () => new ScriptedExecutor(
-        new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO inventory_movement', 1),
+        new FailOnSqlExecutor(new NodeSqliteExecutor(), 'INSERT INTO inventory_movement (', 1),
         { cipherVersion: '4.5.7', probes: ['readable', 'readable'] },
       ),
       lockTimeoutMs: 1000,

@@ -31,6 +31,8 @@ const MOVEMENT_LABELS: Record<string, string> = {
   MOVEMENT_PURCHASE: 'ПОКУПКА',
   MOVEMENT_ADJUSTMENT: 'КОРРЕКТИРОВКА',
   MOVEMENT_VOID: 'КОМПЕНСАЦИЯ',
+  // RB-CONS1: списание при создании приготовления (отрицательные граммы).
+  MOVEMENT_CONSUMPTION: 'СПИСАНИЕ',
 };
 
 /**

@@ -71,6 +71,7 @@ function makeInput(overrides: Partial<NewBrewSessionInput> = {}): NewBrewSession
     servings_count: 2,
     occurred_at: NOW_ISO,
     device_id: DEVICE_ID,
+    lot_allocations: [],
     ...overrides,
   };
 }

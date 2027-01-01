@@ -4,7 +4,7 @@
  * Проверяет схему таблицы brew_session_equipment: колонки, typeof-CHECK,
  * полный UNIQUE-индекс пары (brew_session_id, equipment_id), BEFORE DELETE
  * триггер RAISE(ABORT), FK RESTRICT ×2 (brew_session, equipment),
- * user_version 6 и идемпотентный прогон. Образец — tests/equipment-migration.test.ts.
+ * user_version 7 и идемпотентный прогон. Образец — tests/equipment-migration.test.ts.
  */
 
 import { MigrationRunner } from '../src/db/migrations/runner';
@@ -52,12 +52,12 @@ async function triggerNames(executor: RawSqlExecutor): Promise<string[]> {
   return rows.map((row) => String(row['name']));
 }
 
-/** Полная цепочка 001–006 + FK ON + родительские строки (recipe/brew_session/equipment). */
+/** Полная цепочка 001–007 + FK ON + родительские строки (recipe/brew_session/equipment). */
 async function seededExecutor(): Promise<RawSqlExecutor> {
   const executor = new NodeSqliteExecutor();
   const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
   const result = await runner.runAll();
-  expect(result.userVersion).toBe(6);
+  expect(result.userVersion).toBe(7);
   await executor.runAsync('PRAGMA foreign_keys = ON');
   await executor.runAsync(
     'INSERT INTO recipe (id, name, method_code, dose_per_serving_g, status, created_at, updated_at, version)'
@@ -104,13 +104,13 @@ async function insertLink(
 }
 
 describe('Миграция 006 (BrewSessionEquipment): применение и схема', () => {
-  it('реестр BUILT_IN_MIGRATIONS содержит 006; runAll → user_version = 6', async () => {
+  it('реестр BUILT_IN_MIGRATIONS содержит 006; runAll → user_version = 7', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(6);
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(await readUserVersion(executor)).toBe(6);
+    expect(result.userVersion).toBe(7);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(await readUserVersion(executor)).toBe(7);
   });
 
   it('таблица brew_session_equipment создана с ожидаемыми колонками', async () => {
@@ -215,12 +215,12 @@ describe('Миграция 006 (BrewSessionEquipment): применение и �
     ).rejects.toThrow();
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 6, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 7, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(6);
+    expect(result.userVersion).toBe(7);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(6);
+    expect(await readUserVersion(executor)).toBe(7);
   });
 });

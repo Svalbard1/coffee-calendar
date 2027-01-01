@@ -350,7 +350,7 @@ describe('inventory-store — корректировки (И-1, §1.4.3, Б-12)'
     const { db, repo, store } = await createTestContext({
       createExecutor: () => new FailOnceSqlExecutor(
         new NodeSqliteExecutor(),
-        'INSERT INTO inventory_movement',
+        'INSERT INTO inventory_movement (',
       ),
     });
     // Партия без движения: композитный create здесь не используется.

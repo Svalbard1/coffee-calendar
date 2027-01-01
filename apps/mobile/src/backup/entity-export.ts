@@ -149,6 +149,18 @@ export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
     ],
     orderBy: ['id'],
   },
+  {
+    // RB-CONS1: brew_log_coffee_consumption — в конце каталога (строка
+    // расхода ссылается на brew_session и coffee_lot, которые должны
+    // существовать раньше). Класс B, append-only — deleted_at нет.
+    fileName: 'brew_log_coffee_consumption.csv',
+    tableName: 'brew_log_coffee_consumption',
+    columns: [
+      'id', 'brew_session_id', 'lot_id', 'grams', 'share_bps',
+      'created_at', 'device_id',
+    ],
+    orderBy: ['id'],
+  },
 ];
 
 /** Экспортирует одну сущность в CSV (детерминированный порядок строк). */

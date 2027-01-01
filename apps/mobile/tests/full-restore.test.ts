@@ -2,10 +2,10 @@
  * Full Restore (RB-BK2, план §§3–4, LO-6): полный цикл через реальный
  * SQLite (node:sqlite — подход проекта; НЕ проверка native SQLCipher):
  * - round-trip: buildFullBackup -> restoreFullBackup -> идентичное
- *   состояние всех 11 таблиц (включая кейсы кавычкования, NULL vs '',
- *   tombstone-записи, знаковые количества, составной PK);
+ *   состояние всех 12 таблиц (включая кейсы кавычкования, NULL vs '',
+ *   tombstone-записи, знаковые количества, составной PK, brew_log_coffee_consumption);
  * - идемпотентность повторного восстановления;
- * - паритет 10 DELETE-триггеров после восстановления + защита
+ * - паритет 11 DELETE-триггеров после восстановления + защита
  *   физического удаления сохраняется;
  * - недоверенный архив (CRC, отсутствующий CSV, версия формата,
  *   float в integer-колонке, FK-сирота) -> ошибка + активная БД
@@ -45,6 +45,7 @@ const ALL_TABLES = [
   'equipment',
   'recipe_equipment',
   'brew_session_equipment',
+  'brew_log_coffee_consumption',
 ] as const;
 
 const EXPECTED_COUNTS: Record<string, number> = {
@@ -55,10 +56,11 @@ const EXPECTED_COUNTS: Record<string, number> = {
   recipe_snapshot_ingredient: 3,
   brew_void: 1,
   coffee_lot: 2,
-  inventory_movement: 3,
+  inventory_movement: 6,
   equipment: 2,
   recipe_equipment: 2,
   brew_session_equipment: 2,
+  brew_log_coffee_consumption: 2,
 };
 
 async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
@@ -234,6 +236,52 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
     ],
   );
 
+  // 8b. brew_log_coffee_consumption (RB-CONS1): round-trip журнал
+  //    потребления + CONSUMPTION-движения + зеркальный VOID-возврат.
+  await db.run(
+    'INSERT INTO brew_log_coffee_consumption (id, brew_session_id, lot_id, grams, share_bps,'
+      + ' created_at, device_id) VALUES (?,?,?,?,?,?,?)',
+    [
+      'cons-001', 'bs-001', 'lot-001', 18, 10000,
+      '2026-12-22T00:00:00.000Z', DEVICE_ID,
+    ],
+  );
+  await db.run(
+    'INSERT INTO brew_log_coffee_consumption (id, brew_session_id, lot_id, grams, share_bps,'
+      + ' created_at, device_id) VALUES (?,?,?,?,?,?,?)',
+    [
+      'cons-002', 'bs-002', 'lot-002', 30, 10000,
+      '2026-12-23T00:00:00.000Z', DEVICE_ID,
+    ],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-004', 'lot-001', 'MOVEMENT_CONSUMPTION', -18,
+      '2026-12-22T00:00:00.000Z', 'bs-001', null, DEVICE_ID, null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-005', 'lot-002', 'MOVEMENT_CONSUMPTION', -30,
+      '2026-12-23T00:00:00.000Z', 'bs-002', null, DEVICE_ID, null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams,'
+      + ' occurred_at, brew_session_id, correction_of, device_id, note)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?)',
+    [
+      'mov-006', 'lot-002', 'MOVEMENT_VOID', 30,
+      '2026-12-23T00:00:00.000Z', 'bs-002', 'mov-005', DEVICE_ID, null,
+    ],
+  );
+
   // 9. equipment (RB-EQ1): eq-002 tombstone ПЕРЕД eq-001 — проверка
   //    сортировки по id ASC; name/notes с запятыми и кавычками — кейс
   //    кавычкования CSV; settings — JSON с кавычками.
@@ -355,7 +403,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 
     expect(result.restoredCounts).toEqual(EXPECTED_COUNTS);
     expect(result.manifest).toEqual({
-      backup_format_version: 3,
+      backup_format_version: 4,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -388,7 +436,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 });
 
 describe('restoreFullBackup: DELETE-триггеры (LO-6 управление триггерами)', () => {
-  it('после восстановления все 10 триггеров на месте (паритет sqlite_master)', async () => {
+  it('после восстановления все 11 триггеров на месте (паритет sqlite_master)', async () => {
     const sourceDb = await createTestDb('full-restore-trg-source.db');
     await seedTestData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -419,6 +467,10 @@ describe('restoreFullBackup: DELETE-триггеры (LO-6 управление 
     await targetDb.run(
       "UPDATE recipe SET deleted_at = '2026-12-26T10:00:00.000Z' WHERE id = 'rec-001'",
     );
+    // RB-CONS1: append-only защита журнала потребления восстановлена.
+    await expect(
+      targetDb.run("DELETE FROM brew_log_coffee_consumption WHERE id = 'cons-001'"),
+    ).rejects.toThrow();
   });
 });
 
@@ -434,7 +486,7 @@ describe('restoreFullBackup: полная замена активных данн
       ),
     }));
     const manifest = JSON.stringify({
-      backup_format_version: 3,
+      backup_format_version: 4,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -500,7 +552,7 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
-  it('backup_format_version != 3 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
+  it('backup_format_version != 4 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
     const bumped = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
       if (fileName !== 'manifest.json') {

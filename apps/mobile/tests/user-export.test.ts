@@ -47,7 +47,8 @@ async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
  * recipe_ingredient, brew_session, coffee_lot (lot-002 tombstone),
  * inventory_movement, equipment (eq-002 tombstone), recipe_equipment
  * (link-002 tombstone). recipe_snapshot/recipe_snapshot_ingredient/brew_void
- * остаются пустыми — проверка «пустая таблица валидна» в полном документе.
+ * остаются пустыми — проверка «пустая таблица валидна» в полном документе
+ * (включая brew_log_coffee_consumption — RB-CONS1).
  */
 async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
   // recipe: rec-inj (injection-кейсы) → rec-002 (tombstone) → rec-001.
@@ -205,11 +206,11 @@ describe('buildUserExport — пустая БД', () => {
     await db.close();
   });
 
-  it('22 артефакта (11 сущностей × CSV+JSON) в порядке каталога', async () => {
+  it('24 артефакта (12 сущностей × CSV+JSON) в порядке каталога', async () => {
     const result = await buildUserExport(db);
     expect(result.artifacts.map((artifact) => artifact.fileName))
       .toEqual(EXPECTED_ARTIFACT_NAMES);
-    expect(result.entitySummaries).toHaveLength(11);
+    expect(result.entitySummaries).toHaveLength(12);
   });
 
   it('CSV — только заголовки с CRLF; JSON — пустой массив', async () => {
@@ -269,6 +270,7 @@ describe('buildUserExport — наполненная БД', () => {
       equipment: 1, // eq-001 (eq-002 — tombstone, исключён)
       recipe_equipment: 1, // link-001 (link-002 — tombstone, исключён)
       brew_session_equipment: 2, // bse-001, bse-002 (hasTombstone=false — обе экспортируются)
+      brew_log_coffee_consumption: 0, // RB-CONS1: сид без потребления — «пустая таблица валидна»
     });
   });
 

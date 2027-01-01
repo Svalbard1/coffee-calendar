@@ -128,6 +128,17 @@ export interface BrewVoid {
 }
 
 /**
+ * Выбор партии кофе на COFFEE-компонент рецепта (RB-CONS1, Q3):
+ * ingredient_position — позиция COFFEE-компонента в составе рецепта
+ * (целое ≥ 1), lot_id — UUIDv7 партии. Репозиторий проверяет соответствие
+ * компонентам рецепта и остаток партии (И-9/RD-B4).
+ */
+export interface LotAllocation {
+  readonly ingredient_position: number;
+  readonly lot_id: string;
+}
+
+/**
  * Входные данные создания сессии (без id/op_id/created_at — они
  * генерируются доменом из контекста; device_id — от вызывающего кода).
  */
@@ -173,6 +184,23 @@ export interface NewBrewSessionInput {
    * репозиторий генерирует UUIDv7 сам.
    */
   readonly op_id?: string | undefined;
+  /**
+   * Выбор партии на каждый COFFEE-компонент рецепта (RB-CONS1, Q3; §1.4.2:
+   * запись чашки без выбранной партии невозможна). ОБЯЗАТЕЛЬНО: рецепт
+   * всегда имеет ≥ 1 COFFEE-компонент (Р-2/Р-3), каждый покрывается ровно
+   * одной аллокацией. Структурная валидация (массив, целые позиции ≥ 1,
+   * UUIDv7, отсутствие дублей позиций) — domain-валидация; соответствие
+   * компонентам рецепта, существование/остаток партий — repository-слой.
+   * Одинаковые партии объединяются в одну строку потребления с суммой долей.
+   */
+  readonly lot_allocations: readonly LotAllocation[];
+  /**
+   * Подтверждение перерасхода партии (RD-B4): true разрешает запись, даже
+   * если требуемые граммы превышают остаток (итоговый остаток может стать
+   * отрицательным — Q1=(a)). По умолчанию false: дефицит → ошибка
+   * LOT_SHORTAGE_CONFIRMATION_REQUIRED с деталями для диалога подтверждения.
+   */
+  readonly confirm_overdraft?: boolean | undefined;
 }
 
 /** Контекст создания сессии: идентификаторы и время, генерируемые доменом. */
@@ -191,6 +219,20 @@ export interface BrewSessionCreationContext {
 export interface BrewSessionCreationResult {
   readonly session: BrewSession;
   readonly snapshot: RecipeSnapshot;
+}
+
+/**
+ * Строка расхода кофе сессии (RB-CONS1, read-модель
+ * listConsumptionBySession): партия, граммы, суммарная доля в bps.
+ * Tombstone-партия видима (lot_deleted = true — бейдж «УДАЛЕНО»,
+ * прецедент RB-EQ3 EQ-9): JOIN coffee_lot без фильтра deleted_at.
+ */
+export interface ConsumptionLinkView {
+  readonly lot_id: string;
+  readonly lot_name: string;
+  readonly grams: number;
+  readonly share_bps: number;
+  readonly lot_deleted: boolean;
 }
 
 /** Входные данные события отмены BREW_VOID (op_id опционален — см. ниже). */

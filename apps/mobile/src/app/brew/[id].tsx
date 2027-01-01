@@ -108,6 +108,12 @@ export default function BrewDetailScreen() {
   const equipmentError = useEquipmentStore((state) => state.error);
   const loadBrewSessionLinks = useEquipmentStore((state) => state.loadBrewSessionLinks);
 
+  // RB-CONS1: строки расхода кофе сессии (tombstone-партии видимы с
+  // бейджем «УДАЛЕНО» — прецедент RB-EQ3 EQ-9). Секция скрыта, если
+  // списаний нет (сессии, созданные до RB-CONS1).
+  const consumptionLinks = useBrewSessionsStore((state) => state.consumptionLinks[id]);
+  const loadConsumptionLinks = useBrewSessionsStore((state) => state.loadConsumptionLinks);
+
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -139,6 +145,18 @@ export default function BrewDetailScreen() {
     useCallback(() => {
       void loadBrewSessionLinks(id);
     }, [id, loadBrewSessionLinks]),
+  );
+
+  // RB-CONS1: загрузка расхода кофе при открытии экрана; перезагрузка при
+  // возврате (данные могли измениться в других маршрутах).
+  useEffect(() => {
+    void loadConsumptionLinks(id);
+  }, [id, loadConsumptionLinks]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadConsumptionLinks(id);
+    }, [id, loadConsumptionLinks]),
   );
 
   if (!loaded) {
@@ -277,6 +295,20 @@ export default function BrewDetailScreen() {
               {link.deleted_at !== null && <Badge label="УДАЛЕНО" archived />}
             </View>
           ))
+        )}
+
+        {consumptionLinks !== undefined && consumptionLinks.length > 0 && (
+          <>
+            <Text style={[typography.label, styles.section]}>РАСХОД КОФЕ</Text>
+            {consumptionLinks.map((link) => (
+              <View key={link.lot_id} style={styles.equipmentRow}>
+                <Text style={[typography.body, styles.equipmentName]}>
+                  {link.lot_name} — {link.grams} г ({link.share_bps / 100} %)
+                </Text>
+                {link.lot_deleted && <Badge label="УДАЛЕНО" archived />}
+              </View>
+            ))}
+          </>
         )}
 
         {!detail.voided && (

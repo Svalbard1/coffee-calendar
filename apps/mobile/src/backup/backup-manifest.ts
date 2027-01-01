@@ -17,14 +17,17 @@ import type { BackupManifest } from './types';
 
 /**
  * Версия формата резервной копии (LO-2: фиксируется в manifest).
+ * 4 — RB-CONS1: добавлена сущность brew_log_coffee_consumption (списания
+ * кофе при создании приготовления, Q2 владельца 2027-01-01) + FK
+ * inventory_movement.brew_session_id → brew_session.id после rebuild
+ * таблицы в миграции 007. Restore-валидация отклоняет версии 1–3 с явным
+ * сообщением (строгий отказ старых архивов, механика — restore-validation.ts).
  * 3 — RB-EQ3: добавлена сущность brew_session_equipment (связь
- * приготовления ↔ equipment, Q2 владельца 2026-12-31). Restore-валидация
- * отклоняет версии 1 и 2 с явным сообщением (строгий отказ старых архивов,
- * механика — restore-validation.ts).
+ * приготовления ↔ equipment, Q2 владельца 2026-12-31).
  * 2 — RB-EQ1: добавлены сущности equipment и recipe_equipment
  * (Q6 владельца 2026-12-30).
  */
-export const BACKUP_FORMAT_VERSION = 3;
+export const BACKUP_FORMAT_VERSION = 4;
 
 /** ISO 8601 UTC с обязательными миллисекундами (формат toISOString). */
 const ISO_UTC_WITH_MS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/;

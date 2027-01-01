@@ -53,10 +53,13 @@ import {
   validateBrewSession,
   validateRecipeSnapshot,
 } from '../domain/brew-session/validation';
+import { allocateDose, mergeByLot } from '../domain/brew-session/allocation';
+import type { AllocationWithLot } from '../domain/brew-session/allocation';
 import type {
   BrewSession,
   BrewSessionView,
   BrewVoid,
+  ConsumptionLinkView,
   NewBrewSessionInput,
   NewBrewVoidInput,
   RecipeSnapshot,
@@ -75,16 +78,42 @@ export type BrewSessionRepositoryErrorCode =
   | 'BREW_SESSION_NOT_FOUND'
   | 'ALREADY_VOIDED'
   /** Equipment отсутствует ИЛИ tombstone — выбор только ACTIVE (EQ-6/EQ-15). */
-  | 'EQUIPMENT_NOT_ACTIVE';
+  | 'EQUIPMENT_NOT_ACTIVE'
+  /** RB-CONS1: расход кофе (MOVEMENT_CONSUMPTION, RD-B4, И-9/И-12). */
+  | 'LOT_NOT_FOUND'
+  | 'LOT_TOMBSTONED'
+  | 'LOT_BALANCE_BLOCKED'
+  | 'LOT_SHORTAGE_CONFIRMATION_REQUIRED'
+  | 'LOT_ALLOCATION_REQUIRED'
+  | 'LOT_ALLOCATION_UNKNOWN_COMPONENT'
+  | 'ALLOCATION_MISMATCH';
+
+/** Безопасные детали ошибки repository (имена полей и числовые значения). */
+export type BrewSessionRepositoryErrorDetails = Record<string, string | number | boolean | null>;
+
+/** Детали дефицита партии для диалога подтверждения RD-B4 (Q1=(a)). */
+export interface LotShortageDetails {
+  readonly lot_id: string;
+  readonly lot_name: string;
+  readonly balance_grams: number;
+  readonly required_grams: number;
+  readonly resulting_balance_grams: number;
+}
 
 /** Ошибка repository-слоя BrewSession (наличие/состояние записи, не валидация). */
 export class BrewSessionRepositoryError extends Error {
   readonly code: BrewSessionRepositoryErrorCode;
+  readonly details: BrewSessionRepositoryErrorDetails | undefined;
 
-  constructor(code: BrewSessionRepositoryErrorCode, message: string) {
+  constructor(
+    code: BrewSessionRepositoryErrorCode,
+    message: string,
+    details?: BrewSessionRepositoryErrorDetails,
+  ) {
     super(message);
     this.name = 'BrewSessionRepositoryError';
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -204,6 +233,71 @@ const INSERT_BREW_VOID_SQL =
 const INSERT_BREW_SESSION_EQUIPMENT_SQL =
   'INSERT INTO brew_session_equipment (id, brew_session_id, equipment_id, settings_snapshot, created_at, device_id) '
   + 'VALUES (?, ?, ?, ?, ?, ?)';
+
+// RB-CONS1: партии и расход кофе (Q1–Q4 = вариант (a), миграция 007).
+const SELECT_LOT_BY_ID_SQL =
+  'SELECT id, name, deleted_at FROM coffee_lot WHERE id = ?';
+
+const SELECT_LOT_BALANCE_SQL =
+  'SELECT COALESCE(SUM(quantity_grams), 0) AS balance_grams FROM inventory_movement WHERE lot_id = ?';
+
+const INSERT_BREW_LOG_COFFEE_CONSUMPTION_SQL =
+  'INSERT INTO brew_log_coffee_consumption (id, brew_session_id, lot_id, grams, share_bps, created_at, device_id) '
+  + 'VALUES (?, ?, ?, ?, ?, ?, ?)';
+
+const INSERT_CONSUMPTION_MOVEMENT_SQL =
+  'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams, occurred_at, brew_session_id, correction_of, device_id, note) '
+  + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
+
+const SELECT_SESSION_CONSUMPTION_MOVEMENTS_SQL =
+  'SELECT op_id, lot_id, quantity_grams FROM inventory_movement '
+  + "WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION' ORDER BY op_id";
+
+const SELECT_EXISTING_VOID_MIRROR_SQL =
+  'SELECT op_id FROM inventory_movement '
+  + "WHERE correction_of = ? AND type = 'MOVEMENT_VOID' AND brew_session_id = ?";
+
+const SELECT_CONSUMPTION_SUM_SQL =
+  'SELECT COALESCE(SUM(quantity_grams), 0) AS total_grams FROM inventory_movement '
+  + "WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION'";
+
+const SELECT_CONSUMPTION_LINKS_SQL =
+  'SELECT c.lot_id, c.grams, c.share_bps, l.name AS lot_name, l.deleted_at AS lot_deleted_at '
+  + 'FROM brew_log_coffee_consumption c JOIN coffee_lot l ON l.id = c.lot_id '
+  + 'WHERE c.brew_session_id = ? ORDER BY c.id';
+
+/** Строка coffee_lot для проверок RB-CONS1 (существование/tombstone). */
+interface RowLot {
+  readonly id: string;
+  readonly name: string;
+  readonly deleted_at: string | null;
+}
+
+/** Строка остатка партии (И-1: SUM журнала по партии). */
+interface RowLotBalance {
+  readonly balance_grams: number;
+}
+
+/** Строка расхода сессии для listConsumptionBySession (JOIN coffee_lot). */
+interface RowConsumptionLink {
+  readonly lot_id: string;
+  readonly grams: number;
+  readonly share_bps: number;
+  readonly lot_name: string;
+  readonly lot_deleted_at: string | null;
+}
+
+/** Строка списания сессии для зеркальных возвратов voidBrewSession. */
+interface RowConsumptionMovement {
+  readonly op_id: string;
+  readonly lot_id: string;
+  readonly quantity_grams: number;
+}
+
+/** Строка защитной проверки И-12 (Σ MOVEMENT_CONSUMPTION сессии). */
+interface RowConsumptionSum {
+  readonly total_grams: number;
+}
 
 /** undefined → null (bind-параметры SQLite не допускают undefined). */
 function bind<T extends string | number>(value: T | undefined | null): string | number | null {
@@ -480,6 +574,107 @@ export class BrewSessionRepository {
       }
     }
 
+    // RB-CONS1: расход кофе. Чтения партий (существование, tombstone И-7,
+    // остаток И-1) — ДО транзакции: db.transaction держит SerialMutex, и
+    // вложенное чтение через this.db заблокировалось бы до TransactionBusyError
+    // (прецедент RB-EQ3 F-1 getActiveEquipment). INSERT строк потребления и
+    // движений — внутри транзакции (Б-4: сессия+снимок+состав+связи+расход
+    // атомарны).
+    const coffeeComponents = recipe.ingredients
+      .filter((ingredient) => ingredient.ingredient_type === 'COFFEE')
+      .sort((a, b) => a.position - b.position)
+      .map((ingredient) => ({
+        position: ingredient.position,
+        share_bps: ingredient.share_bps ?? 0,
+      }));
+
+    // Аллокации против рецепта: каждый COFFEE-компонент покрыт ровно одной
+    // аллокацией; неизвестная позиция → LOT_ALLOCATION_UNKNOWN_COMPONENT.
+    // Структурная валидация (UUIDv7, дубли позиций) уже выполнена доменом.
+    const allocationByPosition = new Map<number, string>();
+    for (const allocation of input.lot_allocations) {
+      allocationByPosition.set(allocation.ingredient_position, allocation.lot_id);
+    }
+    for (const component of coffeeComponents) {
+      if (!allocationByPosition.has(component.position)) {
+        throw new BrewSessionRepositoryError(
+          'LOT_ALLOCATION_REQUIRED',
+          `COFFEE-компонент позиции ${component.position} не покрыт аллокацией партии (RB-CONS1)`,
+        );
+      }
+    }
+    for (const position of allocationByPosition.keys()) {
+      if (!coffeeComponents.some((component) => component.position === position)) {
+        throw new BrewSessionRepositoryError(
+          'LOT_ALLOCATION_UNKNOWN_COMPONENT',
+          `lot_allocations: позиция ${position} не является COFFEE-компонентом рецепта`,
+        );
+      }
+    }
+
+    // Партии: existence + tombstone (И-7) + остаток (И-1: SUM журнала).
+    // Остаток < 0 → блокировка нового списания (И-9); дефицит без
+    // confirm_overdraft → RD-B4 с деталями для диалога; confirm_overdraft=true
+    // разрешает перерасход одной сессии (итоговый остаток может стать < 0).
+    const uniqueLotIds = [...new Set(input.lot_allocations.map((allocation) => allocation.lot_id))];
+    const lotInfo = new Map<string, { lotName: string; balanceGrams: number }>();
+    for (const lotId of uniqueLotIds) {
+      const lotRow = await this.db.getFirst<RowLot>(SELECT_LOT_BY_ID_SQL, [lotId]);
+      if (lotRow === null) {
+        throw new BrewSessionRepositoryError('LOT_NOT_FOUND', `партия '${lotId}' не найдена`);
+      }
+      if (lotRow.deleted_at !== null) {
+        throw new BrewSessionRepositoryError(
+          'LOT_TOMBSTONED',
+          `партия '${lotId}' удалена (tombstone, И-7)`,
+        );
+      }
+      const balanceRow = await this.db.getFirst<RowLotBalance>(SELECT_LOT_BALANCE_SQL, [lotId]);
+      lotInfo.set(lotId, {
+        lotName: lotRow.name,
+        balanceGrams: balanceRow === null ? 0 : balanceRow.balance_grams,
+      });
+    }
+
+    // Распределение: метод наибольших остатков (целые граммы, И-12) от
+    // эффективной дозы сессии → слияние одинаковых партий в одну строку.
+    const allocated = allocateDose(created.session.total_dose, coffeeComponents);
+    const gramsByPosition = new Map<number, number>(
+      allocated.map((item) => [item.position, item.grams]),
+    );
+    const rowsWithLots: AllocationWithLot[] = coffeeComponents.map((component) => ({
+      position: component.position,
+      lot_id: allocationByPosition.get(component.position) ?? '',
+      share_bps: component.share_bps,
+      grams: gramsByPosition.get(component.position) ?? 0,
+    }));
+    const consumptionRows = mergeByLot(rowsWithLots);
+
+    // И-9 + RD-B4: по каждой слитой строке — требуемые граммы против остатка.
+    for (const row of consumptionRows) {
+      const info = lotInfo.get(row.lot_id);
+      const balance = info?.balanceGrams ?? 0;
+      if (balance < 0) {
+        throw new BrewSessionRepositoryError(
+          'LOT_BALANCE_BLOCKED',
+          `остаток партии '${row.lot_id}' равен ${balance} г (< 0) — новое списание заблокировано (И-9)`,
+        );
+      }
+      if (row.grams > balance && input.confirm_overdraft !== true) {
+        throw new BrewSessionRepositoryError(
+          'LOT_SHORTAGE_CONFIRMATION_REQUIRED',
+          `партия '${row.lot_id}': требуется ${row.grams} г при остатке ${balance} г — нужно подтверждение (RD-B4)`,
+          {
+            lot_id: row.lot_id,
+            lot_name: info?.lotName ?? '',
+            balance_grams: balance,
+            required_grams: row.grams,
+            resulting_balance_grams: balance - row.grams,
+          },
+        );
+      }
+    }
+
     // Результат транзакции: при повторной доставке — существующая сессия,
     // при первой доставке — созданная (обе ветки внутри одной транзакции).
     return this.db.transaction(async (scope) => {
@@ -520,6 +715,46 @@ export class BrewSessionRepository {
           created.session.created_at,
           input.device_id,
         ]);
+      }
+      // RB-CONS1: строки расхода (UNIQUE(brew_session_id, lot_id) — одна
+      // строка на партию после слияния) и списания MOVEMENT_CONSUMPTION
+      // (quantity_grams < 0, occurred_at = время сессии). id — новый UUIDv7
+      // на строку; created_at — контекстные часы сессии (прецедент
+      // brew_session_equipment); device_id — из входа. Повторная доставка с
+      // тем же op_id не доходит сюда (ранний возврат выше) — дубли невозможны.
+      for (const row of consumptionRows) {
+        await scope.runAsync(INSERT_BREW_LOG_COFFEE_CONSUMPTION_SQL, [
+          await generateUuidV7(this.randomSource),
+          created.session.id,
+          row.lot_id,
+          row.grams,
+          row.share_bps,
+          created.session.created_at,
+          input.device_id,
+        ]);
+        await scope.runAsync(INSERT_CONSUMPTION_MOVEMENT_SQL, [
+          await generateUuidV7(this.randomSource),
+          row.lot_id,
+          'MOVEMENT_CONSUMPTION',
+          -row.grams,
+          created.session.created_at,
+          created.session.id,
+          null,
+          input.device_id,
+          null,
+        ]);
+      }
+      // И-12 (защитная проверка в транзакции): Σ списаний = −total_dose;
+      // расхождение → ALLOCATION_MISMATCH и откат всей транзакции.
+      const consumptionSum = await scope.getFirstAsync<RowConsumptionSum>(
+        SELECT_CONSUMPTION_SUM_SQL,
+        [created.session.id],
+      );
+      if (consumptionSum === null || consumptionSum.total_grams !== -created.session.total_dose) {
+        throw new BrewSessionRepositoryError(
+          'ALLOCATION_MISMATCH',
+          `И-12: Σ MOVEMENT_CONSUMPTION сессии '${created.session.id}' ≠ −total_dose (${created.session.total_dose})`,
+        );
       }
       return { ...created.session, voided: false, void_occurred_at: null };
     });
@@ -663,7 +898,58 @@ export class BrewSessionRepository {
         voidEvent.reason,
       ]);
 
+      // RB-CONS1: зеркальные возвраты расхода. Все списания сессии →
+      // MOVEMENT_VOID с обратным знаком, correction_of = op_id исходного
+      // движения, brew_session_id = сессия, occurred_at = время отмены.
+      // Существующее зеркало → пропуск (идемпотентность Б-12). Сессия без
+      // списаний (создана до RB-CONS1) — пустой цикл, возвратов нет.
+      const consumptionMovements = await scope.getAllAsync<RowConsumptionMovement>(
+        SELECT_SESSION_CONSUMPTION_MOVEMENTS_SQL,
+        [voidEvent.brew_session_id],
+      );
+      for (const movement of consumptionMovements) {
+        const existingMirror = await scope.getFirstAsync<{ op_id: string }>(
+          SELECT_EXISTING_VOID_MIRROR_SQL,
+          [movement.op_id, voidEvent.brew_session_id],
+        );
+        if (existingMirror !== null) {
+          continue;
+        }
+        await scope.runAsync(INSERT_CONSUMPTION_MOVEMENT_SQL, [
+          await generateUuidV7(this.randomSource),
+          movement.lot_id,
+          'MOVEMENT_VOID',
+          -movement.quantity_grams,
+          voidEvent.occurred_at,
+          voidEvent.brew_session_id,
+          movement.op_id,
+          input.device_id,
+          null,
+        ]);
+      }
+
       return voidEvent;
     });
+  }
+
+  /**
+   * RB-CONS1: строки расхода кофе сессии (списания при создании).
+   * JOIN coffee_lot БЕЗ фильтра deleted_at — tombstone-партия видима
+   * (lot_deleted = true, бейдж «УДАЛЕНО»; прецедент RB-EQ3 EQ-9).
+   * Порядок: brew_log_coffee_consumption.id (UUIDv7 — порядок вставки).
+   * Неизвестная сессия → пустой массив.
+   */
+  async listConsumptionBySession(brewSessionId: string): Promise<readonly ConsumptionLinkView[]> {
+    const rows = await this.db.getAll<RowConsumptionLink>(
+      SELECT_CONSUMPTION_LINKS_SQL,
+      [brewSessionId],
+    );
+    return rows.map((row) => ({
+      lot_id: row.lot_id,
+      lot_name: row.lot_name,
+      grams: row.grams,
+      share_bps: row.share_bps,
+      lot_deleted: row.lot_deleted_at !== null,
+    }));
   }
 }

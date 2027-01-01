@@ -8,7 +8,7 @@
  * SQLCipher (соответствует принятому в проекте подходу к тестам DB-слоя).
  */
 import { BrewSessionValidationError } from '../src/domain/brew-session/validation';
-import type { NewBrewSessionInput, NewBrewVoidInput } from '../src/domain/brew-session/types';
+import type { LotAllocation, NewBrewSessionInput, NewBrewVoidInput } from '../src/domain/brew-session/types';
 import type { NewEquipmentInput } from '../src/domain/equipment/types';
 import type { NewRecipeInput } from '../src/domain/recipe/types';
 import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
@@ -56,8 +56,55 @@ function makeSessionInput(overrides: Partial<NewBrewSessionInput> = {}): NewBrew
     servings_count: 2,
     occurred_at: NOW_ISO,
     device_id: DEVICE_ID,
+    // RB-CONS1: стандартный рецепт makeRecipeInput имеет единственный
+    // COFFEE-компонент (position 1); по умолчанию аллокация на LOT_ID.
+    // Тесты, реально создающие сессию, сеют партию через seedLot().
+    lot_allocations: [lotAllocation(LOT_ID)],
     ...overrides,
   };
+}
+
+// RB-CONS1: фиксированные id партий для фикстур (UUIDv7-формат).
+const LOT_ID = '018f3b2e-7c4a-7abc-8cde-f012345678a0';
+const LOT_ID_2 = '018f3b2e-7c4a-7abc-8cde-f012345678a1';
+
+function lotAllocation(lotId: string, position = 1): LotAllocation {
+  return { ingredient_position: position, lot_id: lotId };
+}
+
+/**
+ * Сеет партию + покупку (MOVEMENT_PURCHASE, weightG > 0) напрямую через
+ * db.run — журнал append-only, доменный слой здесь не нужен.
+ * Возвращает id партии.
+ */
+async function seedLot(
+  db: CoffeeCalendarDatabase,
+  lotId: string,
+  weightG: number,
+  opts: { name?: string; deletedAt?: string | null } = {},
+): Promise<string> {
+  await db.run(
+    'INSERT INTO coffee_lot'
+      + ' (id, name, purchase_weight_g, purchase_price, discount, shipping,'
+      + ' currency, purchased_at, version, updated_at, deleted_at)'
+      + ' VALUES (?, ?, ?, 0, 0, 0, \'RUB\', ?, 1, ?, ?)',
+    [lotId, opts.name ?? 'Тестовая партия', weightG, NOW_ISO, NOW_ISO, opts.deletedAt ?? null],
+  );
+  await db.run(
+    'INSERT INTO inventory_movement'
+      + ' (op_id, lot_id, type, quantity_grams, occurred_at, brew_session_id,'
+      + ' correction_of, device_id, note)'
+      + ' VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL)',
+    [
+      `018f3b2e-7c4a-7abc-8cde-f012345678f${lotId.slice(-1)}`,
+      lotId,
+      'MOVEMENT_PURCHASE',
+      weightG,
+      NOW_ISO,
+      DEVICE_ID,
+    ],
+  );
+  return lotId;
 }
 
 function makeVoidInput(overrides: Partial<NewBrewVoidInput> = {}): NewBrewVoidInput {
@@ -175,6 +222,7 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
   it('создаёт сессию и снимок; total_dose по умолчанию = dose × servings', async () => {
     const { db, recipes, repo, now } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     now.iso = LATER_ISO;
 
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
@@ -193,8 +241,9 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
   });
 
   it('снимок содержит атрибуты рецепта и состав (D1)', async () => {
-    const { recipes, repo } = await createTestRepo();
+    const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
 
     const snapshot = await repo.getSnapshot(session.id);
@@ -209,8 +258,9 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
   });
 
   it('ручное исправление total_dose перекрывает произведение (N-13/RB-BS1)', async () => {
-    const { recipes, repo } = await createTestRepo();
+    const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id, total_dose: 40 }));
     expect(session.total_dose).toBe(40);
   });
@@ -219,11 +269,14 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
     const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
     const opId = '018f3b2e-7c4a-7abc-8cde-f01234567892';
+    await seedLot(db, LOT_ID, 500);
 
     const first = await repo.create(makeSessionInput({ recipe_id: recipe.id, op_id: opId }));
     const second = await repo.create(makeSessionInput({ recipe_id: recipe.id, op_id: opId }));
 
     expect(second.id).toBe(first.id);
+    expect(await countRows(db, 'brew_log_coffee_consumption')).toBe(1);
+    expect(await countRows(db, 'inventory_movement')).toBe(2); // покупка + списание
     expect(second.total_dose).toBe(first.total_dose);
     expect(await countRows(db, 'brew_session')).toBe(1);
     expect(await countRows(db, 'recipe_snapshot')).toBe(1);
@@ -279,6 +332,7 @@ describe('BrewSessionRepository.create (B-1, B-3, B-6, D1)', () => {
     const repo = new BrewSessionRepository({ db, recipes, equipment, randomSource: new FakeCsprng(), nowIso: () => NOW_ISO });
 
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     await expect(repo.create(makeSessionInput({ recipe_id: recipe.id }))).rejects.toThrow(/deliberate failure/);
 
     expect(await countRows(db, 'brew_session')).toBe(0);
@@ -291,6 +345,7 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
   it('0/1/N equipment: создаёт соответствующее число связей', async () => {
     const { db, recipes, equipment, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
 
     await repo.create(makeSessionInput({ recipe_id: recipe.id }));
     expect(await countRows(db, 'brew_session_equipment')).toBe(0);
@@ -311,6 +366,7 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
       makeEquipmentInput({ settings: { steam_wand: true } }),
     );
     const withoutSettings = await equipment.createEquipment(makeEquipmentInput());
+    await seedLot(db, LOT_ID, 500);
 
     await repo.create(
       makeSessionInput({ recipe_id: recipe.id, equipment_ids: [withSettings.id, withoutSettings.id] }),
@@ -371,6 +427,7 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
     const recipe = await recipes.create(makeRecipeInput());
     const eq = await equipment.createEquipment(makeEquipmentInput());
     const opId = '018f3b2e-7c4a-7abc-8cde-f01234567893';
+    await seedLot(db, LOT_ID, 500);
 
     const first = await repo.create(
       makeSessionInput({ recipe_id: recipe.id, op_id: opId, equipment_ids: [eq.id] }),
@@ -380,6 +437,7 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
     );
 
     expect(second.id).toBe(first.id);
+    expect(await countRows(db, 'brew_log_coffee_consumption')).toBe(1);
     expect(await countRows(db, 'brew_session')).toBe(1);
     expect(await countRows(db, 'brew_session_equipment')).toBe(1);
   });
@@ -405,6 +463,7 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
 
     const recipe = await recipes.create(makeRecipeInput());
     const eq = await equipment.createEquipment(makeEquipmentInput());
+    await seedLot(db, LOT_ID, 500);
     await expect(
       repo.create(makeSessionInput({ recipe_id: recipe.id, equipment_ids: [eq.id] })),
     ).rejects.toThrow(/deliberate failure/);
@@ -416,8 +475,9 @@ describe('BrewSessionRepository.create — оборудование (RB-EQ3)', (
 
 describe('BrewSessionRepository.getById/list (чтение)', () => {
   it('getById: существующая сессия — представление с voided=false; отсутствующая — null', async () => {
-    const { recipes, repo } = await createTestRepo();
+    const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
 
     const loaded = await repo.getById(session.id);
@@ -432,6 +492,7 @@ describe('BrewSessionRepository.getById/list (чтение)', () => {
     const { db, recipes, repo, now } = await createTestRepo();
     const recipeA = await recipes.create(makeRecipeInput());
     const recipeB = await recipes.create(makeRecipeInput({ name: 'Бразилия' }));
+    await seedLot(db, LOT_ID, 500);
 
     now.iso = '2026-12-25T09:00:00.000Z';
     const early = await repo.create(makeSessionInput({ recipe_id: recipeA.id, occurred_at: '2026-12-25T08:00:00.000Z' }));
@@ -460,7 +521,8 @@ describe('BrewSessionRepository.getById/list (чтение)', () => {
         { ingredient_type: 'MILK', quantity: 100, unit: 'ML', position: 1 },
       ],
     }));
-    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    await seedLot(db, LOT_ID, 500);
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id, lot_allocations: [lotAllocation(LOT_ID, 2)] }));
 
     const snapshot = await repo.getSnapshot(session.id);
     expect(snapshot?.ingredients.map((i) => i.position)).toEqual([1, 2]);
@@ -473,6 +535,7 @@ describe('BrewSessionRepository.voidBrewSession (BREW_VOID, B-7, B-8, B-12)', ()
   it('отменяет сессию: новая строка brew_void, оригинал остаётся в истории (B-8)', async () => {
     const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
 
     const voidEvent = await repo.voidBrewSession(session.id, makeVoidInput({ reason: 'ошибка дозировки' }));
@@ -490,8 +553,9 @@ describe('BrewSessionRepository.voidBrewSession (BREW_VOID, B-7, B-8, B-12)', ()
   });
 
   it('B-8: вторая отмена той же сессии → ALREADY_VOIDED', async () => {
-    const { recipes, repo } = await createTestRepo();
+    const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
     await repo.voidBrewSession(session.id, makeVoidInput());
 
@@ -509,6 +573,7 @@ describe('BrewSessionRepository.voidBrewSession (BREW_VOID, B-7, B-8, B-12)', ()
   it('B-12: повторная доставка с тем же op_id возвращает существующий BrewVoid', async () => {
     const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
     const opId = '018f3b2e-7c4a-7abc-8cde-f01234567894';
 
@@ -521,8 +586,9 @@ describe('BrewSessionRepository.voidBrewSession (BREW_VOID, B-7, B-8, B-12)', ()
   });
 
   it('невалидный вход отмены → BrewSessionValidationError', async () => {
-    const { recipes, repo } = await createTestRepo();
+    const { db, recipes, repo } = await createTestRepo();
     const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
     const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
 
     await expectValidationCode(
@@ -533,5 +599,346 @@ describe('BrewSessionRepository.voidBrewSession (BREW_VOID, B-7, B-8, B-12)', ()
       repo.voidBrewSession(session.id, makeVoidInput({ occurred_at: 'nope' })),
       'BREW_VOID_TIMESTAMP_INVALID',
     );
+  });
+});
+
+describe('BrewSessionRepository.create — RB-CONS1 (MOVEMENT_CONSUMPTION, И-9, RD-B4, Q3)', () => {
+  it('строки потребления + MOVEMENT_CONSUMPTION; И-12: Σ движений = −total_dose, Σ Consumption = total_dose', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+
+    const consumptions = await db.getAll<Record<string, unknown>>(
+      'SELECT lot_id, grams, share_bps FROM brew_log_coffee_consumption ORDER BY id',
+    );
+    expect(consumptions).toHaveLength(1);
+    expect(consumptions[0]?.lot_id).toBe(LOT_ID);
+    expect(consumptions[0]?.grams).toBe(36); // 18 г × 2 порции
+    expect(consumptions[0]?.share_bps).toBe(10000);
+
+    const movements = await db.getAll<Record<string, unknown>>(
+      "SELECT quantity_grams FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION'",
+      [session.id],
+    );
+    expect(movements).toHaveLength(1);
+    expect(movements[0]?.quantity_grams).toBe(-36);
+
+    const balance = await db.getFirst<{ total: number }>(
+      'SELECT COALESCE(SUM(quantity_grams), 0) AS total FROM inventory_movement WHERE lot_id = ?',
+      [LOT_ID],
+    );
+    expect(balance?.total).toBe(464);
+  });
+
+  it('Q3: несколько партий — метод наибольших остатков; Σ share_bps компонентов = 10000', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 3000, position: 1, label: 'Эфиопия' },
+        { ingredient_type: 'COFFEE', share_bps: 7000, position: 2, label: 'Бразилия' },
+      ],
+    }));
+    await seedLot(db, LOT_ID, 500);
+    await seedLot(db, LOT_ID_2, 500);
+
+    const session = await repo.create(makeSessionInput({
+      recipe_id: recipe.id,
+      lot_allocations: [lotAllocation(LOT_ID, 1), lotAllocation(LOT_ID_2, 2)],
+    }));
+
+    const consumptions = await db.getAll<Record<string, unknown>>(
+      'SELECT lot_id, grams, share_bps FROM brew_log_coffee_consumption ORDER BY id',
+    );
+    expect(consumptions).toHaveLength(2);
+    // total_dose = 36: 3000 → 10.8 → base 10, r 8000; 7000 → 25.2 → base 25, r 2000;
+    // remainder 1 → первому по r (позиция 1): 11 / 25.
+    expect(consumptions.find((c) => c.lot_id === LOT_ID)?.grams).toBe(11);
+    expect(consumptions.find((c) => c.lot_id === LOT_ID)?.share_bps).toBe(3000);
+    expect(consumptions.find((c) => c.lot_id === LOT_ID_2)?.grams).toBe(25);
+    expect(consumptions.find((c) => c.lot_id === LOT_ID_2)?.share_bps).toBe(7000);
+
+    const sum = await db.getFirst<{ total: number }>(
+      "SELECT SUM(quantity_grams) AS total FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION'",
+      [session.id],
+    );
+    expect(sum?.total).toBe(-36);
+  });
+
+  it('Q3: два компонента одной партии объединяются в одну строку с суммой долей', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 3000, position: 1, label: 'Эфиопия' },
+        { ingredient_type: 'COFFEE', share_bps: 7000, position: 2, label: 'Бразилия' },
+      ],
+    }));
+    await seedLot(db, LOT_ID, 500);
+
+    await repo.create(makeSessionInput({
+      recipe_id: recipe.id,
+      lot_allocations: [lotAllocation(LOT_ID, 1), lotAllocation(LOT_ID, 2)],
+    }));
+
+    const consumptions = await db.getAll<Record<string, unknown>>(
+      'SELECT lot_id, grams, share_bps FROM brew_log_coffee_consumption ORDER BY id',
+    );
+    expect(consumptions).toHaveLength(1);
+    expect(consumptions[0]?.lot_id).toBe(LOT_ID);
+    expect(consumptions[0]?.grams).toBe(36);
+    expect(consumptions[0]?.share_bps).toBe(10000); // 3000 + 7000
+  });
+
+  it('N-13: ручная доза — распределение считается от эффективной дозы', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, total_dose: 40 }));
+
+    const consumptions = await db.getAll<Record<string, unknown>>(
+      'SELECT grams FROM brew_log_coffee_consumption',
+    );
+    expect(consumptions[0]?.grams).toBe(40);
+  });
+
+  it('LOT_NOT_FOUND: партия не существует', async () => {
+    const { recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({
+        recipe_id: recipe.id,
+        lot_allocations: [lotAllocation('018f3b2e-7c4a-7abc-8cde-f012345678ff')],
+      })),
+      'LOT_NOT_FOUND',
+    );
+  });
+
+  it('LOT_TOMBSTONED: партия с deleted_at (И-7)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { deletedAt: LATER_ISO });
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id })),
+      'LOT_TOMBSTONED',
+    );
+  });
+
+  it('LOT_BALANCE_BLOCKED: остаток партии < 0 — новое списание заблокировано (И-9)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 100);
+    // Прямое списание 150 г (остаток −50): журнал — факт, БД разрешает.
+    await db.run(
+      'INSERT INTO inventory_movement'
+        + ' (op_id, lot_id, type, quantity_grams, occurred_at, brew_session_id,'
+        + ' correction_of, device_id, note)'
+        + " VALUES (?, ?, 'MOVEMENT_CONSUMPTION', ?, ?, NULL, NULL, ?, NULL)",
+      ['018f3b2e-7c4a-7abc-8cde-f012345678b0', LOT_ID, -150, NOW_ISO, DEVICE_ID],
+    );
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id })),
+      'LOT_BALANCE_BLOCKED',
+    );
+  });
+
+  it('RD-B4: дефицит без подтверждения → LOT_SHORTAGE_CONFIRMATION_REQUIRED с деталями', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 10, { name: 'Малая партия' });
+
+    try {
+      await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+      throw new Error('ожидалась ошибка дефицита');
+    } catch (error) {
+      expect(error).toBeInstanceOf(BrewSessionRepositoryError);
+      const repoError = error as BrewSessionRepositoryError;
+      expect(repoError.code).toBe('LOT_SHORTAGE_CONFIRMATION_REQUIRED');
+      expect(repoError.details).toEqual({
+        lot_id: LOT_ID,
+        lot_name: 'Малая партия',
+        balance_grams: 10,
+        required_grams: 36,
+        resulting_balance_grams: -26,
+      });
+    }
+
+    // Неудачная операция ничего не записала.
+    expect(await countRows(db, 'brew_session')).toBe(0);
+    expect(await countRows(db, 'brew_log_coffee_consumption')).toBe(0);
+    expect(await countRows(db, 'inventory_movement')).toBe(1); // только покупка
+  });
+
+  it('RD-B4: confirm_overdraft=true → перерасход записан (отрицательный остаток)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 10);
+
+    const session = await repo.create(
+      makeSessionInput({ recipe_id: recipe.id, confirm_overdraft: true }),
+    );
+    expect(session.total_dose).toBe(36);
+    expect(await countRows(db, 'brew_log_coffee_consumption')).toBe(1);
+
+    const balance = await db.getFirst<{ total: number }>(
+      'SELECT COALESCE(SUM(quantity_grams), 0) AS total FROM inventory_movement WHERE lot_id = ?',
+      [LOT_ID],
+    );
+    expect(balance?.total).toBe(-26);
+  });
+
+  it('И-9: после перерасхода новое списание на ту же партию блокируется', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 10);
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, confirm_overdraft: true }));
+
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id })),
+      'LOT_BALANCE_BLOCKED',
+    );
+  });
+
+  it('LOT_ALLOCATION_REQUIRED: COFFEE-компонент без аллокации', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({ recipe_id: recipe.id, lot_allocations: [] })),
+      'LOT_ALLOCATION_REQUIRED',
+    );
+  });
+
+  it('LOT_ALLOCATION_UNKNOWN_COMPONENT: позиция не COFFEE-компонент рецепта', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+    // Позиция 1 покрыта (иначе раньше сработает LOT_ALLOCATION_REQUIRED),
+    // позиция 5 — не компонент рецепта.
+    await expectRepoErrorCode(
+      repo.create(makeSessionInput({
+        recipe_id: recipe.id,
+        lot_allocations: [lotAllocation(LOT_ID, 1), lotAllocation(LOT_ID, 5)],
+      })),
+      'LOT_ALLOCATION_UNKNOWN_COMPONENT',
+    );
+  });
+
+  it('структурная валидация: дубли позиций и битый lot_id → LOT_ALLOCATIONS_INVALID', async () => {
+    const { recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await expectValidationCode(
+      repo.create(makeSessionInput({
+        recipe_id: recipe.id,
+        lot_allocations: [lotAllocation(LOT_ID, 1), lotAllocation(LOT_ID, 1)],
+      })),
+      'LOT_ALLOCATIONS_INVALID',
+    );
+    await expectValidationCode(
+      repo.create(makeSessionInput({
+        recipe_id: recipe.id,
+        lot_allocations: [{ ingredient_position: 1, lot_id: 'bad' }],
+      })),
+      'LOT_ALLOCATIONS_INVALID',
+    );
+  });
+});
+
+describe('BrewSessionRepository.voidBrewSession — RB-CONS1 (зеркала MOVEMENT_VOID)', () => {
+  it('зеркало: обратный знак, correction_of, brew_session_id; повтор — без дублей', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+
+    await repo.voidBrewSession(session.id, makeVoidInput());
+
+    const consumption = await db.getFirst<Record<string, unknown>>(
+      "SELECT op_id FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION'",
+      [session.id],
+    );
+    const mirrors = await db.getAll<Record<string, unknown>>(
+      "SELECT op_id, lot_id, quantity_grams, correction_of, brew_session_id FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_VOID'",
+      [session.id],
+    );
+    expect(mirrors).toHaveLength(1);
+    expect(mirrors[0]?.lot_id).toBe(LOT_ID);
+    expect(mirrors[0]?.quantity_grams).toBe(36);
+    expect(mirrors[0]?.correction_of).toBe(consumption?.op_id);
+    expect(mirrors[0]?.brew_session_id).toBe(session.id);
+
+    // Повторная отмена: ALREADY_VOIDED, зеркала не дублируются.
+    await expectRepoErrorCode(
+      repo.voidBrewSession(session.id, makeVoidInput()),
+      'ALREADY_VOIDED',
+    );
+    const mirrorsAfter = await db.getAll<Record<string, unknown>>(
+      "SELECT op_id FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_VOID'",
+      [session.id],
+    );
+    expect(mirrorsAfter).toHaveLength(1);
+
+    // Остаток восстановлен покупкой + списанием + возвратом.
+    const balance = await db.getFirst<{ total: number }>(
+      'SELECT COALESCE(SUM(quantity_grams), 0) AS total FROM inventory_movement WHERE lot_id = ?',
+      [LOT_ID],
+    );
+    expect(balance?.total).toBe(500);
+  });
+
+  it('сессия без списаний — возвратов нет (пустой набор)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    // Ручная сессия без строк потребления (фикстура «до RB-CONS1»).
+    const sessionId = '018f3b2e-7c4a-7abc-8cde-f012345678c0';
+    await db.run(
+      'INSERT INTO brew_session'
+        + ' (id, op_id, recipe_id, method_code, servings_count, total_dose,'
+        + ' occurred_at, created_at, device_id)'
+        + " VALUES (?, ?, ?, 'brew_method_v60', 2, 36, ?, ?, ?)",
+      [sessionId, '018f3b2e-7c4a-7abc-8cde-f012345678c1', recipe.id, NOW_ISO, NOW_ISO, DEVICE_ID],
+    );
+
+    await repo.voidBrewSession(sessionId, makeVoidInput());
+
+    const mirrors = await db.getAll<Record<string, unknown>>(
+      "SELECT op_id FROM inventory_movement"
+        + " WHERE brew_session_id = ? AND type = 'MOVEMENT_VOID'",
+      [sessionId],
+    );
+    expect(mirrors).toHaveLength(0);
+  });
+});
+
+describe('BrewSessionRepository.listConsumptionBySession (RB-CONS1)', () => {
+  it('строки расхода; tombstone-партия видима (lot_deleted=true); неизвестная сессия → []', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500);
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+
+    const links = await repo.listConsumptionBySession(session.id);
+    expect(links).toHaveLength(1);
+    expect(links[0]).toMatchObject({
+      lot_id: LOT_ID,
+      grams: 36,
+      share_bps: 10000,
+      lot_deleted: false,
+    });
+
+    // Tombstone после создания сессии: связь остаётся видимой (прецедент EQ-9).
+    await db.run('UPDATE coffee_lot SET deleted_at = ? WHERE id = ?', [LATER_ISO, LOT_ID]);
+    const afterTombstone = await repo.listConsumptionBySession(session.id);
+    expect(afterTombstone[0]?.lot_deleted).toBe(true);
+
+    expect(
+      await repo.listConsumptionBySession('018f3b2e-7c4a-7abc-8cde-f012345678fe'),
+    ).toEqual([]);
   });
 });
