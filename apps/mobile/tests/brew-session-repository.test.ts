@@ -81,14 +81,26 @@ async function seedLot(
   db: CoffeeCalendarDatabase,
   lotId: string,
   weightG: number,
-  opts: { name?: string; deletedAt?: string | null } = {},
+  opts: {
+    name?: string;
+    deletedAt?: string | null;
+    // RB-FIN1: переопределение purchase-фактов для тестов стоимости.
+    priceMinor?: number;
+    discountMinor?: number;
+    shippingMinor?: number;
+    currency?: string;
+  } = {},
 ): Promise<string> {
   await db.run(
     'INSERT INTO coffee_lot'
       + ' (id, name, purchase_weight_g, purchase_price, discount, shipping,'
       + ' currency, purchased_at, version, updated_at, deleted_at)'
-      + ' VALUES (?, ?, ?, 0, 0, 0, \'RUB\', ?, 1, ?, ?)',
-    [lotId, opts.name ?? 'Тестовая партия', weightG, NOW_ISO, NOW_ISO, opts.deletedAt ?? null],
+      + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
+    [
+      lotId, opts.name ?? 'Тестовая партия', weightG, opts.priceMinor ?? 0,
+      opts.discountMinor ?? 0, opts.shippingMinor ?? 0, opts.currency ?? 'RUB',
+      NOW_ISO, NOW_ISO, opts.deletedAt ?? null,
+    ],
   );
   await db.run(
     'INSERT INTO inventory_movement'
@@ -940,5 +952,62 @@ describe('BrewSessionRepository.listConsumptionBySession (RB-CONS1)', () => {
     expect(
       await repo.listConsumptionBySession('018f3b2e-7c4a-7abc-8cde-f012345678fe'),
     ).toEqual([]);
+  });
+});
+
+describe('BrewSessionRepository.calculated_cost — заморозка при создании (RB-FIN1, RD-B2)', () => {
+  it('одна валюта: стоимость заморожена при создании и видна в детали', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    // 1200.00 RUB / 500 g → cpg = 120 000 × 10^6 / 500 = 240 000 000 micro/g.
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    // 36 g (2 × 18 g) → 8 640 000 000 micro → 8640 minor units.
+    expect(session.calculated_cost).toBe(8640);
+
+    const detail = await repo.getById(session.id);
+    expect(detail?.calculated_cost).toBe(8640);
+  });
+
+  it('смешанные валюты: calculated_cost = NULL, создание не блокируется', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+    await seedLot(db, LOT_ID_2, 1000, { priceMinor: 60_000, currency: 'USD' });
+    const recipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 1, label: 'Компонент 1' },
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 2, label: 'Компонент 2' },
+      ],
+    }));
+
+    const session = await repo.create(makeSessionInput({
+      recipe_id: recipe.id,
+      lot_allocations: [lotAllocation(LOT_ID), lotAllocation(LOT_ID_2, 2)],
+    }));
+    expect(session.calculated_cost).toBeNull();
+  });
+
+  it('отмена не трогает calculated_cost', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    expect(session.calculated_cost).toBe(8640);
+
+    await repo.voidBrewSession(session.id, makeVoidInput({ reason: 'RB-FIN1 проверка' }));
+    const detail = await repo.getById(session.id);
+    expect(detail?.voided).toBe(true);
+    expect(detail?.calculated_cost).toBe(8640);
+  });
+
+  it('defensive: landed < 0 (discount > price) → NULL, создание не блокируется', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 1000, discountMinor: 2000 });
+
+    const session = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    expect(session.calculated_cost).toBeNull();
   });
 });

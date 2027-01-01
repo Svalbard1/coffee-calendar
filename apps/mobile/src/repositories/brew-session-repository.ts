@@ -55,6 +55,8 @@ import {
 } from '../domain/brew-session/validation';
 import { allocateDose, mergeByLot } from '../domain/brew-session/allocation';
 import type { AllocationWithLot } from '../domain/brew-session/allocation';
+import { calculateSessionCost } from '../domain/brew-session/cost';
+import type { CostConsumptionRow, LotCostFacts } from '../domain/brew-session/cost';
 import type {
   BrewSession,
   BrewSessionView,
@@ -153,6 +155,8 @@ interface BrewSessionRow {
   photo_ref: string | null;
   actual_brew_time_s: number | null;
   actual_yield_g: number | null;
+  /** RB-FIN1 (миграция 008): замороженная себестоимость, minor units; NULL — не вычисляется. */
+  calculated_cost: number | null;
   void_occurred_at: string | null;
 }
 
@@ -195,7 +199,7 @@ interface SnapshotRow {
 const SELECT_SESSION_VIEW_SQL =
   'SELECT s.id, s.op_id, s.recipe_id, s.method_code, s.servings_count, s.total_dose, '
   + 's.occurred_at, s.created_at, s.device_id, s.rating, s.notes, s.photo_ref, '
-  + 's.actual_brew_time_s, s.actual_yield_g, v.occurred_at AS void_occurred_at '
+  + 's.actual_brew_time_s, s.actual_yield_g, s.calculated_cost, v.occurred_at AS void_occurred_at '
   + 'FROM brew_session s LEFT JOIN brew_void v ON v.correction_of = s.op_id';
 
 const SELECT_SNAPSHOT_SQL =
@@ -213,8 +217,8 @@ const SELECT_VOID_BY_SESSION_SQL =
 
 const INSERT_BREW_SESSION_SQL =
   'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count, total_dose, '
-  + 'occurred_at, created_at, device_id, rating, notes, photo_ref, actual_brew_time_s, actual_yield_g) '
-  + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+  + 'occurred_at, created_at, device_id, rating, notes, photo_ref, actual_brew_time_s, actual_yield_g, calculated_cost) '
+  + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
 
 const INSERT_RECIPE_SNAPSHOT_SQL =
   'INSERT INTO recipe_snapshot (id, brew_session_id, recipe_id, recipe_version, name, method_code, '
@@ -235,8 +239,10 @@ const INSERT_BREW_SESSION_EQUIPMENT_SQL =
   + 'VALUES (?, ?, ?, ?, ?, ?)';
 
 // RB-CONS1: партии и расход кофе (Q1–Q4 = вариант (a), миграция 007).
+// RB-FIN1: плюс purchase-факты для расчёта calculated_cost (Q1=(a)).
 const SELECT_LOT_BY_ID_SQL =
-  'SELECT id, name, deleted_at FROM coffee_lot WHERE id = ?';
+  'SELECT id, name, deleted_at, currency, purchase_weight_g, purchase_price, discount, shipping '
+  + 'FROM coffee_lot WHERE id = ?';
 
 const SELECT_LOT_BALANCE_SQL =
   'SELECT COALESCE(SUM(quantity_grams), 0) AS balance_grams FROM inventory_movement WHERE lot_id = ?';
@@ -262,15 +268,21 @@ const SELECT_CONSUMPTION_SUM_SQL =
   + "WHERE brew_session_id = ? AND type = 'MOVEMENT_CONSUMPTION'";
 
 const SELECT_CONSUMPTION_LINKS_SQL =
-  'SELECT c.lot_id, c.grams, c.share_bps, l.name AS lot_name, l.deleted_at AS lot_deleted_at '
+  'SELECT c.lot_id, c.grams, c.share_bps, l.name AS lot_name, l.deleted_at AS lot_deleted_at, l.currency AS lot_currency '
   + 'FROM brew_log_coffee_consumption c JOIN coffee_lot l ON l.id = c.lot_id '
   + 'WHERE c.brew_session_id = ? ORDER BY c.id';
 
-/** Строка coffee_lot для проверок RB-CONS1 (существование/tombstone). */
+/** Строка coffee_lot для проверок RB-CONS1 (существование/tombstone) и purchase-фактов RB-FIN1. */
 interface RowLot {
   readonly id: string;
   readonly name: string;
   readonly deleted_at: string | null;
+  /** RB-FIN1: purchase-факты партии для расчёта calculated_cost (Q1=(a)). */
+  readonly currency: string;
+  readonly purchase_weight_g: number;
+  readonly purchase_price: number;
+  readonly discount: number;
+  readonly shipping: number;
 }
 
 /** Строка остатка партии (И-1: SUM журнала по партии). */
@@ -285,6 +297,8 @@ interface RowConsumptionLink {
   readonly share_bps: number;
   readonly lot_name: string;
   readonly lot_deleted_at: string | null;
+  /** RB-FIN1 Q2: валюта партии — производная валюта сессии при отображении. */
+  readonly lot_currency: string;
 }
 
 /** Строка списания сессии для зеркальных возвратов voidBrewSession. */
@@ -321,6 +335,7 @@ function brewSessionInsertParams(session: BrewSession): SQLiteBindParams {
     session.photo_ref,
     session.actual_brew_time_s,
     session.actual_yield_g,
+    session.calculated_cost,
   ];
 }
 
@@ -389,6 +404,7 @@ function rowToBrewSession(row: BrewSessionRow): BrewSession {
     photo_ref: row.photo_ref,
     actual_brew_time_s: row.actual_brew_time_s,
     actual_yield_g: row.actual_yield_g,
+    calculated_cost: row.calculated_cost,
   };
 }
 
@@ -617,7 +633,7 @@ export class BrewSessionRepository {
     // confirm_overdraft → RD-B4 с деталями для диалога; confirm_overdraft=true
     // разрешает перерасход одной сессии (итоговый остаток может стать < 0).
     const uniqueLotIds = [...new Set(input.lot_allocations.map((allocation) => allocation.lot_id))];
-    const lotInfo = new Map<string, { lotName: string; balanceGrams: number }>();
+    const lotInfo = new Map<string, { lotName: string; balanceGrams: number; costFacts: LotCostFacts }>();
     for (const lotId of uniqueLotIds) {
       const lotRow = await this.db.getFirst<RowLot>(SELECT_LOT_BY_ID_SQL, [lotId]);
       if (lotRow === null) {
@@ -633,6 +649,13 @@ export class BrewSessionRepository {
       lotInfo.set(lotId, {
         lotName: lotRow.name,
         balanceGrams: balanceRow === null ? 0 : balanceRow.balance_grams,
+        costFacts: {
+          purchase_weight_g: lotRow.purchase_weight_g,
+          purchase_price: lotRow.purchase_price,
+          discount: lotRow.discount,
+          shipping: lotRow.shipping,
+          currency: lotRow.currency,
+        },
       });
     }
 
@@ -677,6 +700,32 @@ export class BrewSessionRepository {
 
     // Результат транзакции: при повторной доставке — существующая сессия,
     // при первой доставке — созданная (обе ветки внутри одной транзакции).
+
+    // RB-FIN1 (RD-B2): заморозка calculated_cost — только целочисленная
+    // арифметика (И-13/UP-1): строки расхода × purchase-факты партий.
+    // NULL-ветки (несколько валют, нет строк расхода, landed_minor < 0,
+    // небезопасный промежуток) creation НЕ блокируют (Q2). Замороженное
+    // значение пишется в той же транзакции, что и сессия + строки расхода;
+    // после создания колонка не обновляется (никаких UPDATE).
+    const costRows: CostConsumptionRow[] = consumptionRows.map((row) => {
+      const info = lotInfo.get(row.lot_id);
+      if (info === undefined) {
+        // Недостижимо: lot_id строк расхода — из аллокаций, а все партии
+        // аллокаций загружены в lotInfo до транзакции; защита от
+        // повреждённого состояния — явная ошибка вместо тихой потери стоимости.
+        throw new BrewSessionRepositoryError(
+          'LOT_NOT_FOUND',
+          `партия '${row.lot_id}' строки расхода не загружена для расчёта стоимости`,
+        );
+      }
+      return { grams: row.grams, lot: info.costFacts };
+    });
+    const costResult = calculateSessionCost(costRows);
+    const frozenSession: BrewSession = {
+      ...created.session,
+      calculated_cost: costResult.calculatedCostMinor,
+    };
+
     return this.db.transaction(async (scope) => {
       // B-12: повторная доставка с тем же op_id — существующая сессия.
       const existing = await scope.getFirstAsync<{ id: string }>(
@@ -699,7 +748,7 @@ export class BrewSessionRepository {
         return rowToBrewSessionView(row);
       }
 
-      await insertBrewSession(scope, created.session);
+      await insertBrewSession(scope, frozenSession);
       await insertRecipeSnapshot(scope, created.snapshot);
       await insertSnapshotIngredients(scope, created.snapshot);
       // RB-EQ3: вставка связей equipment (в порядке входа). id — UUIDv7,
@@ -756,7 +805,7 @@ export class BrewSessionRepository {
           `И-12: Σ MOVEMENT_CONSUMPTION сессии '${created.session.id}' ≠ −total_dose (${created.session.total_dose})`,
         );
       }
-      return { ...created.session, voided: false, void_occurred_at: null };
+      return { ...frozenSession, voided: false, void_occurred_at: null };
     });
   }
 
@@ -950,6 +999,7 @@ export class BrewSessionRepository {
       grams: row.grams,
       share_bps: row.share_bps,
       lot_deleted: row.lot_deleted_at !== null,
+      lot_currency: row.lot_currency,
     }));
   }
 }

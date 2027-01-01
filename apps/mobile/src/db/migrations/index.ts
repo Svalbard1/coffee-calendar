@@ -11,9 +11,10 @@ import { inventoryMigration } from './004-inventory';
 import { equipmentMigration } from './005-equipment';
 import { brewSessionEquipmentMigration } from './006-brew-session-equipment';
 import { brewLogCoffeeConsumptionMigration } from './007-brew-log-coffee-consumption';
+import { brewSessionCostMigration } from './008-brew-session-cost';
 import type { Migration } from './runner';
 
-export const BUILT_IN_MIGRATIONS: readonly Migration[] = [infrastructureMetaMigration, recipesMigration, brewSessionMigration, inventoryMigration, equipmentMigration, brewSessionEquipmentMigration, brewLogCoffeeConsumptionMigration];
+export const BUILT_IN_MIGRATIONS: readonly Migration[] = [infrastructureMetaMigration, recipesMigration, brewSessionMigration, inventoryMigration, equipmentMigration, brewSessionEquipmentMigration, brewLogCoffeeConsumptionMigration, brewSessionCostMigration];
 
 export { MigrationRunner } from './runner';
 export type { Migration, MigrationResult } from './runner';

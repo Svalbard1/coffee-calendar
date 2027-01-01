@@ -28,12 +28,25 @@ import type {
   RecipeSnapshot,
 } from '../domain/brew-session/types';
 import { BrewSessionValidationError } from '../domain/brew-session/validation';
+import { deriveSessionCurrency } from '../domain/brew-session/cost';
+import type { SessionCostReason } from '../domain/brew-session/cost';
 import { generateUuidV7, type RandomSource } from '../domain/recipe/uuid';
 import {
   BrewSessionRepository,
   BrewSessionRepositoryError,
 } from '../repositories/brew-session-repository';
 import type { DeviceIdSource } from './device-identity';
+
+/**
+ * RB-FIN1: производная валюта сессии для отображения стоимости (Q2).
+ * Заполняется loadConsumptionLinks из валют партий строк расхода.
+ */
+export interface BrewSessionCostDisplay {
+  readonly sessionId: string;
+  /** Единая валюта среди партий сессии; null — не определена (см. reason). */
+  readonly currency: string | null;
+  readonly reason: SessionCostReason;
+}
 
 /**
  * Черновик формы создания сессии — UI-сужение доменных диапазонов:
@@ -92,6 +105,14 @@ export interface BrewSessionStoreState {
   sessions: BrewSessionView[];
   /** Сессия открытого экрана деталей (null — экран закрыт/не найдена). */
   detail: BrewSessionView | null;
+  /**
+   * RB-FIN1 (Q2): производная валюта открытой сессии — выводится из валют
+   * партий строк расхода (purchase-факты immutable; валюта в brew_session
+   * не хранится). Замороженная calculated_cost читается из
+   * detail.calculated_cost. Ключуется по sessionId: гонка
+   * loadDetail/loadConsumptionLinks не подставит валюту чужой сессии.
+   */
+  detailCost: BrewSessionCostDisplay | null;
   /** Неизменяемый снимок рецепта открытой сессии (D1; null — нет). */
   snapshot: RecipeSnapshot | null;
   /** Идёт загрузка списка/деталей. */
@@ -195,6 +216,7 @@ export function createBrewSessionStore(
   return create<BrewSessionStoreState>()((set, get) => ({
     sessions: [],
     detail: null,
+    detailCost: null,
     snapshot: null,
     loading: false,
     error: null,
@@ -226,7 +248,15 @@ export function createBrewSessionStore(
     async loadConsumptionLinks(sessionId) {
       try {
         const links = await repo.listConsumptionBySession(sessionId);
-        set({ consumptionLinks: { ...get().consumptionLinks, [sessionId]: [...links] } });
+        set({
+          consumptionLinks: { ...get().consumptionLinks, [sessionId]: [...links] },
+          // RB-FIN1 Q2: производная валюта сессии — из валют партий строк
+          // расхода; правило единой валюты — доменный deriveSessionCurrency.
+          detailCost: {
+            sessionId,
+            ...deriveSessionCurrency(links.map((link) => link.lot_currency)),
+          },
+        });
       } catch (error) {
         set({ error: describeBrewSessionError(error) });
       }

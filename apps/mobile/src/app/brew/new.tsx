@@ -27,6 +27,9 @@ import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 
 import type { Recipe } from '../../domain/recipe/types';
+import { allocateDose, mergeByLot } from '../../domain/brew-session/allocation';
+import { calculateSessionCost, formatMinorUnits, perServingCostMinor } from '../../domain/brew-session/cost';
+import type { CostConsumptionRow } from '../../domain/brew-session/cost';
 import { useBrewSessionsStore, useEquipmentStore, useInventoryStore, useRecipesStore } from '../../state/app-stores';
 import type { CreateSessionDraft } from '../../state/brew-session-store';
 import { Button, Chip, EmptyState, ErrorBanner, Screen, TextField } from '../../ui/primitives';
@@ -141,6 +144,96 @@ export default function BrewNewScreen() {
       (ingredient) => ingredient.ingredient_type === 'COFFEE',
     );
   }, [selectedRecipe]);
+
+  /**
+   * RB-FIN1: превью стоимости (Q1/Q2) — кандидатные строки расхода текущей
+   * аллокации × purchase-факты выбранных партий; тот же доменный модуль,
+   * что и заморозка при создании (allocateDose → mergeByLot →
+   * calculateSessionCost, целочисленная арифметика И-13/UP-1).
+   * null — превью недоступно (рецепт не выбран, аллокация не завершена,
+   * ввод некорректен); отображается как «—». Блокировку сохранения НЕ
+   * вводим (Q2).
+   */
+  const costPreview = useMemo(() => {
+    if (selectedRecipe === null) {
+      return null;
+    }
+    const servingsParsed = parsePositiveInt(servingsText, 'Количество порций');
+    if (servingsParsed.error !== undefined || servingsParsed.value === undefined) {
+      return null;
+    }
+    let totalDose: number;
+    if (doseMode === 'manual') {
+      const manual = parsePositiveInt(manualDoseText, 'Суммарная масса кофе, г');
+      if (manual.error !== undefined || manual.value === undefined) {
+        return null;
+      }
+      totalDose = manual.value;
+    } else {
+      totalDose = selectedRecipe.dose_per_serving_g * servingsParsed.value;
+    }
+    if (!Number.isSafeInteger(totalDose)) {
+      return null;
+    }
+    if (coffeeComponents.length === 0) {
+      return null;
+    }
+    for (const ingredient of coffeeComponents) {
+      if (lotSelection[ingredient.position] === undefined) {
+        return null;
+      }
+    }
+    // Зеркало repository.create(): те же распределение и слияние по
+    // партиям, иначе превью разойдётся с замороженным значением.
+    const components = coffeeComponents
+      .slice()
+      .sort((a, b) => a.position - b.position)
+      .map((ingredient) => ({
+        position: ingredient.position,
+        share_bps: ingredient.share_bps ?? 0,
+      }));
+    const allocated = allocateDose(totalDose, components);
+    const gramsByPosition = new Map<number, number>(
+      allocated.map((item) => [item.position, item.grams]),
+    );
+    const rowsWithLots = components.map((component) => ({
+      position: component.position,
+      lot_id: lotSelection[component.position],
+      share_bps: component.share_bps,
+      grams: gramsByPosition.get(component.position) ?? 0,
+    }));
+    const consumptionRows = mergeByLot(rowsWithLots);
+    const lotById = new Map(activeLots.map((lot) => [lot.id, lot]));
+    const costRows: CostConsumptionRow[] = [];
+    for (const row of consumptionRows) {
+      const lot = lotById.get(row.lot_id);
+      if (lot === undefined) {
+        // Партия удалена между выбором и превью — расчёт недоступен.
+        return null;
+      }
+      costRows.push({ grams: row.grams, lot });
+    }
+    return { result: calculateSessionCost(costRows), servings: servingsParsed.value };
+  }, [selectedRecipe, servingsText, doseMode, manualDoseText, coffeeComponents, lotSelection, activeLots]);
+
+  /** RB-FIN1: строка превью «Стоимость»: считаемая → общая + на порцию; иначе «—». */
+  const costPreviewLabel = (() => {
+    if (costPreview === null) {
+      return '—';
+    }
+    const { result, servings } = costPreview;
+    if (result.calculatedCostMinor === null || result.currency === null) {
+      return '—';
+    }
+    const perServing = perServingCostMinor(result.calculatedCostMinor, servings);
+    if (perServing === null) {
+      return '—';
+    }
+    return (
+      `Общая: ${formatMinorUnits(result.calculatedCostMinor)} ${result.currency}`
+      + ` · на порцию: ${formatMinorUnits(perServing)} ${result.currency}`
+    );
+  })();
 
   /** Рассчитанная масса (только отображение): dose × порции, целые г. */
   function calculatedDoseLabel(): string {
@@ -336,6 +429,11 @@ export default function BrewNewScreen() {
               партию — repository объединит их в одну строку расхода с суммой долей
               (Q3). Дефицит партии подтверждается отдельно (RD-B4).
             </Text>
+
+            {/* RB-FIN1: превью стоимости (RD-B2) — из текущей аллокации;
+                не считаемая → «—». Блокировку сохранения не вводим (Q2). */}
+            <Text style={typography.label}>СТОИМОСТЬ (превью)</Text>
+            <Text style={typography.body}>{costPreviewLabel}</Text>
           </>
         )}
 

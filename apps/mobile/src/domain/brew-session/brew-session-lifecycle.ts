@@ -132,6 +132,10 @@ export function createBrewSession(
     photo_ref: toNullable(input.photo_ref),
     actual_brew_time_s: toNullable(input.actual_brew_time_s),
     actual_yield_g: toNullable(input.actual_yield_g),
+    // RD-B2/RB-FIN1: доменный create() не знает purchase-фактов партий —
+    // calculated_cost замораживает BrewSessionRepository.create() в той же
+    // транзакции, что и вставка сессии и строк расхода; здесь — null.
+    calculated_cost: null,
   };
 
   // Снимок (D1): копия атрибутов рецепта + копия состава; method_display_name

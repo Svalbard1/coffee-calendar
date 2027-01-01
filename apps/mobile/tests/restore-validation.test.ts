@@ -93,20 +93,20 @@ function recipeRow(overrides: Record<string, string | number | null> = {}): (str
 
 describe('validateManifestBytes (LO-2: ровно 3 утверждённых поля)', () => {
   const validManifest = JSON.stringify({
-    backup_format_version: 4,
+    backup_format_version: 5,
     app_version: '1.0.0',
     created_at: TS,
   });
 
   it('валидный manifest -> объект BackupManifest', () => {
     expect(validateManifestBytes(bytesOf(validManifest))).toEqual({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: '1.0.0',
       created_at: TS,
     });
   });
 
-  it('backup_format_version != 4 -> RESTORE_MANIFEST_ERROR', () => {
+  it('backup_format_version != 5 -> RESTORE_MANIFEST_ERROR', () => {
     const text = JSON.stringify({
       backup_format_version: 2,
       app_version: '1.0.0',
@@ -125,13 +125,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
   });
 
   it('отсутствует created_at -> ошибка', () => {
-    const text = JSON.stringify({ backup_format_version: 4, app_version: '1.0.0' });
+    const text = JSON.stringify({ backup_format_version: 5, app_version: '1.0.0' });
     expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
   });
 
   it('app_version пустая строка -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: '',
       created_at: TS,
     });
@@ -140,7 +140,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at без миллисекунд -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: '1.0.0',
       created_at: '2026-12-26T10:00:00Z',
     });
@@ -149,7 +149,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at с невозможной календарной датой -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: '1.0.0',
       created_at: '2026-02-30T00:00:00.000Z',
     });
@@ -158,13 +158,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('неизвестные дополнительные поля игнорируются (толерантное чтение)', () => {
     const text = JSON.stringify({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: '1.0.0',
       created_at: TS,
       schema_version: 99,
       device_id: 'unknown',
     });
-    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(4);
+    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(5);
   });
 
   it('не-объект JSON -> ошибка', () => {
@@ -372,7 +372,7 @@ describe('validateRelations: FK-связи архива (открытый воп
         id: 'bs-1', op_id: 'op-1', recipe_id: 'rec-1', method_code: 'V60',
         servings_count: 1, total_dose: 18, occurred_at: TS, created_at: TS,
         device_id: DEVICE_ID, rating: null, notes: null, photo_ref: null,
-        actual_brew_time_s: null, actual_yield_g: null,
+        actual_brew_time_s: null, actual_yield_g: null, calculated_cost: null,
       }),
     ]);
     map.set('coffee_lot', [
@@ -433,7 +433,7 @@ describe('validateRelations: FK-связи архива (открытый воп
         id: 'bs-1', op_id: 'op-1', recipe_id: 'ghost', method_code: 'V60',
         servings_count: 1, total_dose: 18, occurred_at: TS, created_at: TS,
         device_id: DEVICE_ID, rating: null, notes: null, photo_ref: null,
-        actual_brew_time_s: null, actual_yield_g: null,
+        actual_brew_time_s: null, actual_yield_g: null, calculated_cost: null,
       }),
     ]);
     expectErrorCode(() => validateRelations(map), 'RESTORE_RELATION_ERROR');

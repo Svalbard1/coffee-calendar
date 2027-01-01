@@ -53,6 +53,14 @@ export interface BrewSession {
   readonly actual_brew_time_s: number | null;
   /** Фактический выход напитка (г), >= 1, целое; null — не зафиксирован (RB-BS1 N-2). */
   readonly actual_yield_g: number | null;
+  /**
+   * Замороженная себестоимость сессии в minor units (RD-B2, RB-FIN1): >= 0
+   * либо null — не вычисляется (несколько валют, нет строк расхода, сессия
+   * создана до RB-FIN1). Замораживается при создании (BrewSessionRepository
+   * .create(), та же транзакция); отмена не пересчитывает. Валюта в
+   * сессии не хранится — выводится из партий (purchase-факты immutable).
+   */
+  readonly calculated_cost: number | null;
 }
 
 /**
@@ -233,6 +241,12 @@ export interface ConsumptionLinkView {
   readonly grams: number;
   readonly share_bps: number;
   readonly lot_deleted: boolean;
+  /**
+   * Валюта партии (ISO 4217) — производная валюта сессии для отображения
+   * стоимости (RB-FIN1 Q2): purchase-факты immutable, валюта в brew_session
+   * не хранится.
+   */
+  readonly lot_currency: string;
 }
 
 /** Входные данные события отмены BREW_VOID (op_id опционален — см. ниже). */

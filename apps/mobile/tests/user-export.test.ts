@@ -89,10 +89,11 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
   );
   await db.run(
     'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
-      + ' total_dose, occurred_at, created_at, device_id) VALUES (?,?,?,?,?,?,?,?,?)',
+      + ' total_dose, occurred_at, created_at, device_id, calculated_cost)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?)',
     [
       'bs-001', 'op-bs-001', 'rec-001', 'V60', 1, 18,
-      '2026-12-22T09:30:00.000Z', '2026-12-22T09:30:00.000Z', DEVICE_ID,
+      '2026-12-22T09:30:00.000Z', '2026-12-22T09:30:00.000Z', DEVICE_ID, 1234,
     ],
   );
   await db.run(
@@ -225,6 +226,13 @@ describe('buildUserExport — пустая БД', () => {
     );
     const recipeJson = artifactByName(result, 'recipe.json');
     expect(recipeJson).toBe('[]\n');
+    // RB-FIN1: brew_session.csv — заголовок с calculated_cost в конце.
+    const sessionCsv = artifactByName(result, 'brew_session.csv');
+    expect(sessionCsv.trimEnd()).toBe(
+      'id,op_id,recipe_id,method_code,servings_count,total_dose,occurred_at,'
+        + 'created_at,device_id,rating,notes,photo_ref,actual_brew_time_s,'
+        + 'actual_yield_g,calculated_cost',
+    );
   });
 
   it('все rowCount равны нулю', async () => {

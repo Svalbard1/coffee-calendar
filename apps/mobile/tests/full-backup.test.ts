@@ -110,21 +110,23 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
   await db.run(
     'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
       + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
-      + ' photo_ref, actual_brew_time_s, actual_yield_g) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      + ' photo_ref, actual_brew_time_s, actual_yield_g, calculated_cost)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     [
       'bs-002', 'op-bs-002', 'rec-002', 'FRENCH_PRESS', 2, 30,
       '2026-12-21T08:00:00.000Z', '2026-12-21T08:00:00.000Z', DEVICE_ID,
-      null, null, null, null, null,
+      null, null, null, null, null, null,
     ],
   );
   await db.run(
     'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
       + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
-      + ' photo_ref, actual_brew_time_s, actual_yield_g) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      + ' photo_ref, actual_brew_time_s, actual_yield_g, calculated_cost)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     [
       'bs-001', 'op-bs-001', 'rec-001', 'V60', 1, 18,
       '2026-12-22T09:30:00.000Z', '2026-12-22T09:30:00.000Z', DEVICE_ID,
-      4, 'Great, "amazing"', null, 200, 250,
+      4, 'Great, "amazing"', null, 200, 250, 8640,
     ],
   );
 
@@ -489,6 +491,9 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(sessionRows[1]![9]).toBe('4');
     expect(sessionRows[2]![0]).toBe('bs-002');
     expect(sessionRows[2]![9]).toBeNull(); // rating NULL
+    // RB-FIN1: calculated_cost (колонка 14) round-trip через CSV.
+    expect(sessionRows[1]![14]).toBe('8640');
+    expect(sessionRows[2]![14]).toBeNull();
 
     // recipe_snapshot.csv / recipe_snapshot_ingredient.csv.
     const snapshotRows = parseCsv(byName.get('recipe_snapshot.csv')!);

@@ -24,6 +24,7 @@ import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import type { RecipeSnapshotIngredient } from '../../domain/brew-session/types';
+import { formatMinorUnits, perServingCostMinor } from '../../domain/brew-session/cost';
 import { getEquipmentType } from '../../domain/equipment/type-catalog';
 import type { BrewSessionEquipmentLinkView } from '../../domain/equipment/types';
 import { getBrewMethod } from '../../domain/recipe/method-catalog';
@@ -114,6 +115,11 @@ export default function BrewDetailScreen() {
   const consumptionLinks = useBrewSessionsStore((state) => state.consumptionLinks[id]);
   const loadConsumptionLinks = useBrewSessionsStore((state) => state.loadConsumptionLinks);
 
+  // RB-FIN1 (Q2): производная валюта открытой сессии — из валют партий
+  // строк расхода; ключуется по sessionId (гонка загрузок не подставит
+  // валюту чужой сессии). Замороженная calculated_cost — в detail.
+  const detailCost = useBrewSessionsStore((state) => state.detailCost);
+
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -180,6 +186,19 @@ export default function BrewDetailScreen() {
   // id фиксируется в теле компонента после null-гейта: в замыканиях
   // сужение TypeScript не сохраняет.
   const sessionId = detail.id;
+
+  // RB-FIN1: данные стоимости (RD-B2). calculated_cost заморожен при
+  // создании (detail); валюта производна от партий строк расхода
+  // (detailCost). undefined — валюта ещё не загружена (или принадлежит
+  // другой сессии) → «Загрузка стоимости...»; calculated_cost = NULL
+  // (сессия до RB-FIN1, смешанные валюты, нет строк расхода) → «—».
+  const costCurrency =
+    detailCost !== null && detailCost.sessionId === sessionId
+      ? detailCost.currency
+      : undefined;
+  const costTotalMinor = detail.calculated_cost;
+  const costPerServingMinor =
+    costTotalMinor === null ? null : perServingCostMinor(costTotalMinor, detail.servings_count);
 
   function confirmVoid(reason: string): void {
     Alert.alert(
@@ -308,6 +327,28 @@ export default function BrewDetailScreen() {
                 {link.lot_deleted && <Badge label="УДАЛЕНО" archived />}
               </View>
             ))}
+          </>
+        )}
+
+        {/* RB-FIN1 (RD-B2): стоимость — общая + на порцию (half-up minor
+            units, конвенция formatMinorUnits); валюта производна от
+            партий. Секция не скрывается: NULL → «—» (единая конвенция
+            плейсхолдера DetailRow). Отмена стоимость не меняет. */}
+        <Text style={[typography.label, styles.section]}>СТОИМОСТЬ</Text>
+        {costCurrency === undefined ? (
+          <Text style={typography.caption}>Загрузка стоимости...</Text>
+        ) : costTotalMinor === null || costCurrency === null || costPerServingMinor === null ? (
+          <Text style={typography.body}>—</Text>
+        ) : (
+          <>
+            <DetailRow
+              label="Общая стоимость"
+              value={`${formatMinorUnits(costTotalMinor)} ${costCurrency}`}
+            />
+            <DetailRow
+              label="На порцию"
+              value={`${formatMinorUnits(costPerServingMinor)} ${costCurrency}`}
+            />
           </>
         )}
 

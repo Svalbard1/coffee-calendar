@@ -60,6 +60,7 @@ export type BrewSessionValidationErrorCode =
   | 'RATING_INVALID'
   | 'ACTUAL_BREW_TIME_S_INVALID'
   | 'ACTUAL_YIELD_G_INVALID'
+  | 'CALCULATED_COST_INVALID'
   | 'TEXT_FIELD_INVALID'
   | 'TIMESTAMP_INVALID'
   | 'METHOD_CODE_UNKNOWN'
@@ -385,6 +386,9 @@ export function validateBrewSession(session: BrewSession): void {
   assertOptionalIntegerAtLeast(session.rating, 1, 'RATING_INVALID', 'rating');
   assertOptionalIntegerAtLeast(session.actual_brew_time_s, 1, 'ACTUAL_BREW_TIME_S_INVALID', 'actual_brew_time_s');
   assertOptionalIntegerAtLeast(session.actual_yield_g, 1, 'ACTUAL_YIELD_G_INVALID', 'actual_yield_g');
+  // RB-FIN1 Q3=(a): CHECK в DDL миграции 008 не добавляется — инвариант
+  // «NULL ИЛИ integer >= 0» гарантируется здесь (прикладной слой) и тестами.
+  assertOptionalIntegerAtLeast(session.calculated_cost, 0, 'CALCULATED_COST_INVALID', 'calculated_cost');
 
   assertOptionalText(session.notes, 'TEXT_FIELD_INVALID', 'notes');
   assertOptionalText(session.photo_ref, 'TEXT_FIELD_INVALID', 'photo_ref');

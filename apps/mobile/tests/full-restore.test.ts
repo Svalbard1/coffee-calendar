@@ -127,21 +127,23 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
   await db.run(
     'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
       + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
-      + ' photo_ref, actual_brew_time_s, actual_yield_g) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      + ' photo_ref, actual_brew_time_s, actual_yield_g, calculated_cost)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     [
       'bs-002', 'op-bs-002', 'rec-002', 'FRENCH_PRESS', 2, 30,
       '2026-12-21T08:00:00.000Z', '2026-12-21T08:00:00.000Z', DEVICE_ID,
-      null, null, null, null, null,
+      null, null, null, null, null, null,
     ],
   );
   await db.run(
     'INSERT INTO brew_session (id, op_id, recipe_id, method_code, servings_count,'
       + ' total_dose, occurred_at, created_at, device_id, rating, notes,'
-      + ' photo_ref, actual_brew_time_s, actual_yield_g) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      + ' photo_ref, actual_brew_time_s, actual_yield_g, calculated_cost)'
+      + ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     [
       'bs-001', 'op-bs-001', 'rec-001', 'V60', 1, 18,
       '2026-12-22T09:30:00.000Z', '2026-12-22T09:30:00.000Z', DEVICE_ID,
-      4, 'Great, "amazing"', null, 200, 250,
+      4, 'Great, "amazing"', null, 200, 250, 8640,
     ],
   );
   await db.run(
@@ -403,7 +405,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 
     expect(result.restoredCounts).toEqual(EXPECTED_COUNTS);
     expect(result.manifest).toEqual({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -486,7 +488,7 @@ describe('restoreFullBackup: полная замена активных данн
       ),
     }));
     const manifest = JSON.stringify({
-      backup_format_version: 4,
+      backup_format_version: 5,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -552,7 +554,7 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
-  it('backup_format_version != 4 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
+  it('backup_format_version != 5 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
     const bumped = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
       if (fileName !== 'manifest.json') {

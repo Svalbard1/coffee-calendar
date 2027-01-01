@@ -104,6 +104,7 @@ function makeSession(overrides: Partial<BrewSession> = {}): BrewSession {
     photo_ref: null,
     actual_brew_time_s: null,
     actual_yield_g: null,
+    calculated_cost: null,
     ...overrides,
   };
 }

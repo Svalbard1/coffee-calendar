@@ -143,6 +143,7 @@ export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
       { name: 'photo_ref', type: 'text', nullable: true },
       { name: 'actual_brew_time_s', type: 'integer', nullable: true },
       { name: 'actual_yield_g', type: 'integer', nullable: true },
+      { name: 'calculated_cost', type: 'integer', nullable: true },
     ],
   },
   {

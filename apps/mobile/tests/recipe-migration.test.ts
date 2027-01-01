@@ -19,6 +19,7 @@ import { inventoryMigration } from '../src/db/migrations/004-inventory';
 import { equipmentMigration } from '../src/db/migrations/005-equipment';
 import { brewSessionEquipmentMigration } from '../src/db/migrations/006-brew-session-equipment';
 import { brewLogCoffeeConsumptionMigration } from '../src/db/migrations/007-brew-log-coffee-consumption';
+import { brewSessionCostMigration } from '../src/db/migrations/008-brew-session-cost';
 import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
 import { NodeSqliteExecutor } from './test-utils/node-sqlite-executor';
 
@@ -70,8 +71,8 @@ async function columnNames(executor: NodeSqliteExecutor, table: string): Promise
 }
 
 describe('Миграция 002 (Recipe): применение v1→v2', () => {
-  it('реестр BUILT_IN_MIGRATIONS содержит 001–007 в порядке возрастания версий', () => {
-    expect(BUILT_IN_MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  it('реестр BUILT_IN_MIGRATIONS содержит 001–008 в порядке возрастания версий', () => {
+    expect(BUILT_IN_MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(BUILT_IN_MIGRATIONS).toContain(infrastructureMetaMigration);
     expect(BUILT_IN_MIGRATIONS).toContain(recipesMigration);
     expect(BUILT_IN_MIGRATIONS).toContain(brewSessionMigration);
@@ -79,17 +80,18 @@ describe('Миграция 002 (Recipe): применение v1→v2', () => {
     expect(BUILT_IN_MIGRATIONS).toContain(equipmentMigration);
     expect(BUILT_IN_MIGRATIONS).toContain(brewSessionEquipmentMigration);
     expect(BUILT_IN_MIGRATIONS).toContain(brewLogCoffeeConsumptionMigration);
+    expect(BUILT_IN_MIGRATIONS).toContain(brewSessionCostMigration);
   });
 
-  it('runAll поверх 001: user_version = 7, все миграции применены', async () => {
+  it('runAll поверх 001: user_version = 8, все миграции применены', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
 
     const result = await runner.runAll();
 
-    expect(result.userVersion).toBe(7);
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(await readUserVersion(executor)).toBe(7);
+    expect(result.userVersion).toBe(8);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(await readUserVersion(executor)).toBe(8);
   });
 
   it('созданы таблицы recipe и recipe_ingredient с ожидаемыми колонками', async () => {
@@ -132,7 +134,7 @@ describe('Миграция 002 (Recipe): применение v1→v2', () => {
     expect(rows).toEqual([{ meta_key: 'schema_baseline', meta_value: 'stage-4.1-foundation' }]);
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 7, метка не дублируется', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 8, метка не дублируется', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     await runner.runAll();
@@ -140,7 +142,7 @@ describe('Миграция 002 (Recipe): применение v1→v2', () => {
     const second = await runner.runAll();
 
     expect(second.appliedVersions).toEqual([]);
-    expect(second.userVersion).toBe(7);
+    expect(second.userVersion).toBe(8);
     const count = await executor.getFirstAsync<Record<string, unknown>>(
       'SELECT COUNT(*) AS cnt FROM infrastructure_meta',
     );

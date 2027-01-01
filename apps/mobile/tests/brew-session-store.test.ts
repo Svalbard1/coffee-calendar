@@ -651,3 +651,73 @@ describe('brew-session-store — describeBrewSessionError (§8 брифа)', () 
     expect(describeBrewSessionError(null)).toBe('Непредвиденная ошибка; повторите попытку.');
   });
 });
+describe('brew-session-store — detailCost (RB-FIN1)', () => {
+  const LOT_USD = '018f3b2e-7c4a-7abc-8cde-f01234567811';
+
+  /** Партия USD: seedCoffeeLot захардкожен на RUB, свой сид. */
+  async function seedUsdLot(db: CoffeeCalendarDatabase): Promise<void> {
+    await db.run(
+      'INSERT INTO coffee_lot (id, name, purchase_weight_g, purchase_price, discount,'
+        + ' shipping, currency, purchased_at, version, updated_at, deleted_at)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
+      [LOT_USD, 'USD-партия', 1000, 6000, 0, 0, 'USD', NOW_ISO, NOW_ISO, null],
+    );
+    await db.run(
+      'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams, occurred_at,'
+        + ' brew_session_id, correction_of, device_id, note)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [`op-seed-${LOT_USD}`, LOT_USD, 'MOVEMENT_PURCHASE', 1000, NOW_ISO, null, null, DEVICE_ID, null],
+    );
+  }
+
+  it('одна валюта: detailCost — валюта из партий строк расхода', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
+
+    expect(store.getState().detailCost).toBeNull();
+
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
+    });
+    const created = view as NonNullable<typeof view>;
+    await store.getState().loadConsumptionLinks(created.id);
+
+    expect(store.getState().detailCost).toEqual({
+      sessionId: created.id,
+      currency: 'RUB',
+      reason: 'OK',
+    });
+  });
+
+  it('смешанные валюты: detailCost — валюта null, MIXED_CURRENCY', async () => {
+    const { db, recipes, store } = await createTestContext();
+    await seedCoffeeLot(db);
+    await seedUsdLot(db);
+    const recipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 1, label: 'Компонент 1' },
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 2, label: 'Компонент 2' },
+      ],
+    }));
+
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+      lotAllocations: [
+        { ingredient_position: 1, lot_id: COFFEE_LOT_ID },
+        { ingredient_position: 2, lot_id: LOT_USD },
+      ],
+    });
+    const created = view as NonNullable<typeof view>;
+    await store.getState().loadConsumptionLinks(created.id);
+
+    expect(store.getState().detailCost).toEqual({
+      sessionId: created.id,
+      currency: null,
+      reason: 'MIXED_CURRENCY',
+    });
+  });
+});

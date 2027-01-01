@@ -64,6 +64,7 @@ export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
       'id', 'op_id', 'recipe_id', 'method_code', 'servings_count',
       'total_dose', 'occurred_at', 'created_at', 'device_id', 'rating',
       'notes', 'photo_ref', 'actual_brew_time_s', 'actual_yield_g',
+      'calculated_cost',
     ],
     orderBy: ['id'],
   },
