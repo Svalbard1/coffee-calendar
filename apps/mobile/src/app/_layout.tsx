@@ -42,6 +42,7 @@ export default function RootLayout() {
         <Stack.Screen name="inventory/[id]" options={{ title: 'Партия кофе' }} />
         <Stack.Screen name="brew/index" options={{ title: 'Приготовления' }} />
         <Stack.Screen name="brew/new" options={{ title: 'Новое приготовление' }} />
+        <Stack.Screen name="brew/analytics" options={{ title: 'Аналитика стоимости' }} />
         <Stack.Screen name="brew/[id]" options={{ title: 'Приготовление' }} />
         <Stack.Screen name="equipment/index" options={{ title: 'Оборудование' }} />
         <Stack.Screen name="equipment/new" options={{ title: 'Новое оборудование' }} />

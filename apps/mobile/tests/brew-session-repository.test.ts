@@ -1011,3 +1011,151 @@ describe('BrewSessionRepository.calculated_cost — заморозка при с
     expect(session.calculated_cost).toBeNull();
   });
 });
+
+describe('BrewSessionRepository.analyticsRows (RB-FIN2)', () => {
+  it('пустая БД — пустой массив', async () => {
+    const { repo } = await createTestRepo();
+    expect(await repo.analyticsRows()).toEqual([]);
+  });
+
+  it('одновалютная сессия: стоимость, чашки и валюта из партий', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    // 1200.00 RUB / 500 g → 36 g (2×18 g) → 8640 minor (конвенция RB-FIN1).
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    const rows = await repo.analyticsRows();
+    expect(rows).toEqual([
+      {
+        occurred_at: NOW_ISO,
+        servings_count: 2,
+        calculated_cost: 8640,
+        voided: false,
+        currency: 'RUB',
+      },
+    ]);
+  });
+
+  it('VOIDED исключается на уровне SQL: сессия не попадает в аналитику', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    const voided = await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    await repo.voidBrewSession(voided.id, makeVoidInput({ reason: 'RB-FIN2 проверка' }));
+    const kept = await repo.create(makeSessionInput({
+      recipe_id: recipe.id,
+      occurred_at: '2026-12-25T11:00:00.000Z',
+    }));
+
+    const rows = await repo.analyticsRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].occurred_at).toBe(kept.occurred_at);
+  });
+
+  it('фильтр периода from: граница включительно, порядок occurred_at DESC', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, occurred_at: '2026-01-10T10:00:00.000Z' }));
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, occurred_at: '2026-12-01T00:00:00.000Z' }));
+    await repo.create(makeSessionInput({ recipe_id: recipe.id, occurred_at: '2026-12-25T09:00:00.000Z' }));
+
+    const rows = await repo.analyticsRows({ from: '2026-12-01T00:00:00.000Z' });
+    expect(rows.map((row) => row.occurred_at)).toEqual([
+      '2026-12-25T09:00:00.000Z',
+      '2026-12-01T00:00:00.000Z', // граница включительно (occurred_at >= cutoff)
+    ]);
+
+    // Без фильтра — все сессии периода, порядок occurred_at DESC.
+    const all = await repo.analyticsRows();
+    expect(all.map((row) => row.occurred_at)).toEqual([
+      '2026-12-25T09:00:00.000Z',
+      '2026-12-01T00:00:00.000Z',
+      '2026-01-10T10:00:00.000Z',
+    ]);
+  });
+
+  it('смешанные валюты: calculated_cost NULL и валюта null (ветка «без стоимости»)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+    await seedLot(db, LOT_ID_2, 1000, { priceMinor: 60_000, currency: 'USD' });
+    const recipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 1, label: 'Компонент 1' },
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 2, label: 'Компонент 2' },
+      ],
+    }));
+
+    const session = await repo.create(makeSessionInput({
+      recipe_id: recipe.id,
+      lot_allocations: [lotAllocation(LOT_ID), lotAllocation(LOT_ID_2, 2)],
+    }));
+    expect(session.calculated_cost).toBeNull(); // RB-FIN1 Q2=(a)
+
+    const rows = await repo.analyticsRows();
+    expect(rows).toEqual([
+      {
+        occurred_at: NOW_ISO,
+        servings_count: 2,
+        calculated_cost: null,
+        voided: false,
+        currency: null,
+      },
+    ]);
+  });
+
+  it('нулевая стоимость (цена 0): calculated_cost = 0, валюта из партии', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 0 });
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    const rows = await repo.analyticsRows();
+    expect(rows[0].calculated_cost).toBe(0);
+    expect(rows[0].currency).toBe('RUB');
+  });
+
+  it('сессия без строк расхода (сырая фикстура): валюта null, стоимость null', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    // Ручная сессия без строк потребления (фикстура «до RB-CONS1»).
+    await db.run(
+      'INSERT INTO brew_session'
+        + ' (id, op_id, recipe_id, method_code, servings_count, total_dose,'
+        + ' occurred_at, created_at, device_id)'
+        + " VALUES (?, ?, ?, 'brew_method_v60', 2, 36, ?, ?, ?)",
+      ['018f3b2e-7c4a-7abc-8cde-f012345678d0', '018f3b2e-7c4a-7abc-8cde-f012345678d1',
+        recipe.id, NOW_ISO, NOW_ISO, DEVICE_ID],
+    );
+
+    const rows = await repo.analyticsRows();
+    expect(rows).toEqual([
+      {
+        occurred_at: NOW_ISO,
+        servings_count: 2,
+        calculated_cost: null,
+        voided: false,
+        currency: null,
+      },
+    ]);
+  });
+
+  it('tombstone-партия: сессия остаётся в аналитике (стоимость заморожена, валюта из партии)', async () => {
+    const { db, recipes, repo } = await createTestRepo();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedLot(db, LOT_ID, 500, { priceMinor: 120_000 });
+
+    await repo.create(makeSessionInput({ recipe_id: recipe.id }));
+    // Tombstone (И-7): deleted_at проставляется; строки расхода и
+    // замороженная стоимость переживают удаление партии.
+    db.run('UPDATE coffee_lot SET deleted_at = ? WHERE id = ?', ['2026-12-26T10:00:00.000Z', LOT_ID]);
+
+    const rows = await repo.analyticsRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].calculated_cost).toBe(8640);
+    expect(rows[0].currency).toBe('RUB');
+  });
+});

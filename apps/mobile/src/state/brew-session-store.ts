@@ -30,6 +30,13 @@ import type {
 import { BrewSessionValidationError } from '../domain/brew-session/validation';
 import { deriveSessionCurrency } from '../domain/brew-session/cost';
 import type { SessionCostReason } from '../domain/brew-session/cost';
+import {
+  aggregateBrewSessionAnalytics,
+  analyticsCutoffIso,
+  ANALYTICS_PRESETS,
+  type AnalyticsPresetId,
+  type BrewSessionAnalytics,
+} from '../domain/brew-session/analytics';
 import { generateUuidV7, type RandomSource } from '../domain/recipe/uuid';
 import {
   BrewSessionRepository,
@@ -136,12 +143,35 @@ export interface BrewSessionStoreState {
    * загружаются loadConsumptionLinks при открытии экрана деталей.
    */
   consumptionLinks: Record<string, ConsumptionLinkView[]>;
+  /**
+   * RB-FIN2: агрегат аналитики себестоимости выбранного периода (null —
+   * ещё не загружена или ошибка). Перезагружается loadAnalytics() при
+   * открытии экрана «Аналитика стоимости» и при переключении пресета.
+   */
+  analytics: BrewSessionAnalytics | null;
+  /** Выбранный пресет периода экрана аналитики (дефолт — '30d', Q2=(a)). */
+  analyticsPreset: AnalyticsPresetId;
+  /** Идёт загрузка аналитики. */
+  analyticsLoading: boolean;
+  /**
+   * RB-FIN2: безопасное сообщение ошибки аналитики. Отдельный слот от
+   * `error` (прецедент L2 equipment-store): экран «Аналитика стоимости»
+   * не смешивает свои ошибки с ошибками списка/деталей.
+   */
+  analyticsError: string | null;
   /** Перезагрузить список сессий. */
   loadList(): Promise<void>;
   /** Загрузить детали сессии + её снимок (D1). */
   loadDetail(id: string): Promise<void>;
   /** Загрузить строки расхода кофе сессии (RB-CONS1; tombstone-партии видимы). */
   loadConsumptionLinks(sessionId: string): Promise<void>;
+  /**
+   * RB-FIN2: загрузить аналитику себестоимости за период пресета
+   * (read-only). Cutoff считается от часов устройства в момент вызова
+   * (Q2=(a)); пресет 'all' — ветка SQL без фильтра. Ошибка —
+   * analyticsError (безопасное сообщение), analytics обнуляется.
+   */
+  loadAnalytics(presetId: AnalyticsPresetId): Promise<void>;
   /**
    * Создать сессию: атомарно (сессия + снимок + состав + связи equipment +
    * расход кофе, транзакция repository). Успех — созданная view (для
@@ -213,6 +243,9 @@ export function createBrewSessionStore(
   // подтверждения). Живёт в замыкании фабрики: confirmShortage() повторяет
   // ровно его с confirmOverdraft=true; cancelShortage()/успех — обнуляют.
   let pendingShortageDraft: CreateSessionDraft | null = null;
+  // RB-FIN2: возрастающий id последнего запроса аналитики: устаревший ответ
+  // (предыдущий пресет) не перетирает результат более свежего запроса.
+  let analyticsRequestId = 0;
   return create<BrewSessionStoreState>()((set, get) => ({
     sessions: [],
     detail: null,
@@ -223,6 +256,10 @@ export function createBrewSessionStore(
     pendingOpIds: {},
     pendingShortage: null,
     consumptionLinks: {},
+    analytics: null,
+    analyticsPreset: '30d',
+    analyticsLoading: false,
+    analyticsError: null,
 
     async loadList() {
       set({ loading: true, error: null });
@@ -259,6 +296,46 @@ export function createBrewSessionStore(
         });
       } catch (error) {
         set({ error: describeBrewSessionError(error) });
+      }
+    },
+
+    async loadAnalytics(presetId) {
+      const preset = ANALYTICS_PRESETS.find((item) => item.id === presetId);
+      if (preset === undefined) {
+        // Defensive: неизвестный пресет — без молчаливого подката другого
+        // периода (состояние обнуляется, сообщение — в analyticsError).
+        set({
+          analytics: null,
+          analyticsLoading: false,
+          analyticsError: 'ANALYTICS_PRESET_UNKNOWN: неизвестный пресет периода',
+        });
+        return;
+      }
+      // Пресет переключается сразу (чип = выбор пользователя); результат
+      // применяется, только если запрос всё ещё самый свежий.
+      const requestId = ++analyticsRequestId;
+      set({ analyticsPreset: presetId, analyticsLoading: true, analyticsError: null });
+      try {
+        // Cutoff — от часов устройства в момент вызова (Q2=(a); Date.now(),
+        // конвенция мока стора); 'all' → null (ветка SQL без фильтра).
+        const from = analyticsCutoffIso(preset, Date.now());
+        const rows = await repo.analyticsRows(from === null ? {} : { from });
+        if (requestId !== analyticsRequestId) {
+          return; // Устаревший ответ: пользователь переключил пресет.
+        }
+        set({
+          analytics: aggregateBrewSessionAnalytics(rows),
+          analyticsLoading: false,
+        });
+      } catch (error) {
+        if (requestId !== analyticsRequestId) {
+          return;
+        }
+        set({
+          analytics: null,
+          analyticsLoading: false,
+          analyticsError: describeBrewSessionError(error),
+        });
       }
     },
 

@@ -31,6 +31,7 @@ import {
   BrewSessionRepository,
   BrewSessionRepositoryError,
 } from '../src/repositories/brew-session-repository';
+import type { AnalyticsPresetId } from '../src/domain/brew-session/analytics';
 import {
   createBrewSessionStore,
   describeBrewSessionError,
@@ -105,10 +106,12 @@ class FailOnceSqlExecutor implements RawSqlExecutor {
   }
 
   async getFirstAsync<T>(sql: string, params?: SQLiteBindParams): Promise<T | null> {
+    this.maybeFail(sql);
     return this.delegate.getFirstAsync<T>(sql, params);
   }
 
   async getAllAsync<T>(sql: string, params?: SQLiteBindParams): Promise<T[]> {
+    this.maybeFail(sql);
     return this.delegate.getAllAsync<T>(sql, params);
   }
 
@@ -719,5 +722,181 @@ describe('brew-session-store — detailCost (RB-FIN1)', () => {
       currency: null,
       reason: 'MIXED_CURRENCY',
     });
+  });
+});
+
+describe('brew-session-store — аналитика (RB-FIN2)', () => {
+  const ANALYTICS_LOT_RUB = '018f3b2e-7c4a-7abc-8cde-f01234567820';
+  const ANALYTICS_LOT_USD = '018f3b2e-7c4a-7abc-8cde-f01234567821';
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  /** Партия с ненулевой ценой: seedCoffeeLot захардкожен на цену 0. */
+  async function seedPricedLot(
+    db: CoffeeCalendarDatabase,
+    lotId: string,
+    name: string,
+    weightG: number,
+    priceMinor: number,
+    currency: string,
+  ): Promise<void> {
+    await db.run(
+      'INSERT INTO coffee_lot (id, name, purchase_weight_g, purchase_price, discount,'
+        + ' shipping, currency, purchased_at, version, updated_at, deleted_at)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [lotId, name, weightG, priceMinor, 0, 0, currency, NOW_ISO, 1, NOW_ISO, null],
+    );
+    await db.run(
+      'INSERT INTO inventory_movement (op_id, lot_id, type, quantity_grams, occurred_at,'
+        + ' brew_session_id, correction_of, device_id, note)'
+        + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [`op-seed-${lotId}`, lotId, 'MOVEMENT_PURCHASE', weightG, NOW_ISO, null, null, DEVICE_ID, null],
+    );
+  }
+
+  it('начальное состояние: аналитика не загружена, пресет 30d', async () => {
+    const { store } = await createTestContext();
+    const state = store.getState();
+    expect(state.analytics).toBeNull();
+    expect(state.analyticsPreset).toBe('30d');
+    expect(state.analyticsLoading).toBe(false);
+    expect(state.analyticsError).toBeNull();
+  });
+
+  it('loadAnalytics("all"): сверочный расчёт по ручным числам', async () => {
+    const { db, recipes, store } = await createTestContext();
+    // RUB-партия: 1200.00 / 500 g → 240 minor/g; USD-партия: 60.00 / 1000 g
+    // → 6 minor/g. Сессия 2×18 g = 36 g → 8640 RUB / 216 USD.
+    await seedPricedLot(db, ANALYTICS_LOT_RUB, 'RUB-партия', 500, 120_000, 'RUB');
+    await seedPricedLot(db, ANALYTICS_LOT_USD, 'USD-партия', 1000, 6_000, 'USD');
+    const rubRecipe = await recipes.create(makeRecipeInput());
+    const mixedRecipe = await recipes.create(makeRecipeInput({
+      ingredients: [
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 1, label: 'Компонент 1' },
+        { ingredient_type: 'COFFEE', share_bps: 5000, position: 2, label: 'Компонент 2' },
+      ],
+    }));
+
+    // Сессия 1 (RUB, 8640).
+    await store.getState().createSession({
+      recipeId: rubRecipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: ANALYTICS_LOT_RUB }],
+    });
+    // Сессия 2 (RUB, 8640) — среднее 8640.
+    await store.getState().createSession({
+      recipeId: rubRecipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: ANALYTICS_LOT_RUB }],
+    });
+    // Сессия 3 (смешанные валюты → стоимость NULL → «без стоимости»).
+    await store.getState().createSession({
+      recipeId: mixedRecipe.id,
+      servingsCount: 2,
+      lotAllocations: [
+        { ingredient_position: 1, lot_id: ANALYTICS_LOT_RUB },
+        { ingredient_position: 2, lot_id: ANALYTICS_LOT_USD },
+      ],
+    });
+    // Сессия 4 (USD, 216).
+    await store.getState().createSession({
+      recipeId: rubRecipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: ANALYTICS_LOT_USD }],
+    });
+    // Сессия 5 (VOIDED) — исключается из всех показателей.
+    const voided = await store.getState().createSession({
+      recipeId: rubRecipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: ANALYTICS_LOT_RUB }],
+    });
+    await store.getState().voidSession((voided as NonNullable<typeof voided>).id, 'RB-FIN2 стор');
+
+    await store.getState().loadAnalytics('all');
+
+    // Рукописно: 4 сессии (1,2,3,4), 8 чашек; RUB 8640+8640=17280 (среднее
+    // 8640), USD 216 (среднее 216); без стоимости — 1 (смешанновалютная).
+    expect(store.getState().analytics).toEqual({
+      sessionCount: 4,
+      totalServings: 8,
+      sessionsWithoutCost: 1,
+      currencyBlocks: [
+        { currency: 'RUB', totalMinor: 17280, sessionCount: 2, averageMinor: 8640 },
+        { currency: 'USD', totalMinor: 216, sessionCount: 1, averageMinor: 216 },
+      ],
+    });
+    expect(store.getState().analyticsError).toBeNull();
+    expect(store.getState().analyticsLoading).toBe(false);
+  });
+
+  it('30d-пресет: cutoff от часов устройства — старая сессия исключается', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
+    });
+    const occurredMs = Date.parse((view as NonNullable<typeof view>).occurred_at);
+
+    // Часы устройства +40 суток: cutoff «30d» позже occurred_at сессии.
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(occurredMs + 40 * DAY_MS);
+    try {
+      await store.getState().loadAnalytics('30d');
+      expect(store.getState().analytics?.sessionCount).toBe(0);
+
+      // «Всё время»: ветка SQL без фильтра — сессия входит.
+      await store.getState().loadAnalytics('all');
+      expect(store.getState().analytics?.sessionCount).toBe(1);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('неизвестный пресет: ошибка ANALYTICS_PRESET_UNKNOWN, запрос не выполняется', async () => {
+    const { store } = await createTestContext();
+    await store.getState().loadAnalytics('bogus' as AnalyticsPresetId);
+    expect(store.getState().analytics).toBeNull();
+    expect(store.getState().analyticsError).toContain('ANALYTICS_PRESET_UNKNOWN');
+    expect(store.getState().analyticsLoading).toBe(false);
+  });
+
+  it('ошибка репозитория: сообщение в analyticsError, броска нет', async () => {
+    const { store } = await createTestContext({
+      // Отказ ровно на аналитическом запросе (подстрока SQL-выборки).
+      createExecutor: () => new FailOnceSqlExecutor(new NodeSqliteExecutor(), 'lot_currency_count'),
+    });
+    await store.getState().loadAnalytics('all');
+    expect(store.getState().analytics).toBeNull();
+    expect(store.getState().analyticsError).toBe('Непредвиденная ошибка; повторите попытку.');
+    expect(store.getState().analyticsLoading).toBe(false);
+  });
+
+  it('переключение пресетов: устаревший ответ отбрасывается', async () => {
+    const { db, recipes, store } = await createTestContext();
+    const recipe = await recipes.create(makeRecipeInput());
+    await seedCoffeeLot(db);
+    const view = await store.getState().createSession({
+      recipeId: recipe.id,
+      servingsCount: 2,
+      lotAllocations: [{ ingredient_position: 1, lot_id: COFFEE_LOT_ID }],
+    });
+    const occurredMs = Date.parse((view as NonNullable<typeof view>).occurred_at);
+
+    // Часы +40 суток: «30d» вернул бы 0 сессий, «all» — 1. Оба запроса
+    // запущены без ожидания; применя обязан быть ответ «all»
+    // (защита analyticsRequestId: устаревший ответ не затирает свежий).
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(occurredMs + 40 * DAY_MS);
+    try {
+      const first = store.getState().loadAnalytics('30d');
+      const second = store.getState().loadAnalytics('all');
+      await Promise.all([first, second]);
+
+      expect(store.getState().analyticsPreset).toBe('all');
+      expect(store.getState().analytics?.sessionCount).toBe(1);
+      expect(store.getState().analyticsError).toBeNull();
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 });

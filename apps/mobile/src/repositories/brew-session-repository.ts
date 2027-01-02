@@ -57,6 +57,7 @@ import { allocateDose, mergeByLot } from '../domain/brew-session/allocation';
 import type { AllocationWithLot } from '../domain/brew-session/allocation';
 import { calculateSessionCost } from '../domain/brew-session/cost';
 import type { CostConsumptionRow, LotCostFacts } from '../domain/brew-session/cost';
+import type { BrewSessionAnalyticsRow } from '../domain/brew-session/analytics';
 import type {
   BrewSession,
   BrewSessionView,
@@ -202,6 +203,29 @@ const SELECT_SESSION_VIEW_SQL =
   + 's.actual_brew_time_s, s.actual_yield_g, s.calculated_cost, v.occurred_at AS void_occurred_at '
   + 'FROM brew_session s LEFT JOIN brew_void v ON v.correction_of = s.op_id';
 
+/**
+ * RB-FIN2: read-модель аналитики себестоимости (без джойнов methods/grind —
+ * в агрегатах Q1=(a) они не нужны). Производная валюта сессии —
+ * коррелированные подзапросы по строкам расхода (RB-FIN1 Q2):
+ * COUNT(DISTINCT currency) и MIN(currency) по coffee_lot партий
+ * consumption-строк; при count = 1 MIN — единственная валюта, при 0 или
+ * >1 repository отдаёт null (сессия попадает в счётчик «без стоимости»,
+ * запрос не падает на расхождении). Отменённые сессии исключены на уровне
+ * SQL: NOT EXISTS brew_void — тот же предикат, что у LEFT JOIN в
+ * SELECT_SESSION_VIEW_SQL (v.correction_of = s.op_id). Фильтр периода
+ * (`s.occurred_at >= ?`) и ORDER BY добавляет analyticsRows().
+ */
+const SELECT_SESSION_ANALYTICS_SQL =
+  'SELECT s.occurred_at, s.servings_count, s.calculated_cost, '
+  + '(SELECT COUNT(DISTINCT cl.currency) FROM brew_log_coffee_consumption c '
+  + 'JOIN coffee_lot cl ON cl.id = c.lot_id '
+  + 'WHERE c.brew_session_id = s.id) AS lot_currency_count, '
+  + '(SELECT MIN(cl.currency) FROM brew_log_coffee_consumption c '
+  + 'JOIN coffee_lot cl ON cl.id = c.lot_id '
+  + 'WHERE c.brew_session_id = s.id) AS lot_currency '
+  + 'FROM brew_session s '
+  + 'WHERE NOT EXISTS (SELECT 1 FROM brew_void v WHERE v.correction_of = s.op_id)';
+
 const SELECT_SNAPSHOT_SQL =
   'SELECT sn.id, sn.brew_session_id, sn.recipe_id, sn.recipe_version, sn.name, sn.method_code, '
   + 'sn.method_display_name, sn.dose_per_serving_g, sn.water_ml, sn.brew_time_s, sn.water_temp_c, '
@@ -299,6 +323,17 @@ interface RowConsumptionLink {
   readonly lot_deleted_at: string | null;
   /** RB-FIN1 Q2: валюта партии — производная валюта сессии при отображении. */
   readonly lot_currency: string;
+}
+
+/** Строка read-модели аналитики RB-FIN2 (коррелированные подзапросы валюты). */
+interface RowSessionAnalytics {
+  readonly occurred_at: string;
+  readonly servings_count: number;
+  readonly calculated_cost: number | null;
+  /** Число DISTINCT валют среди партий строк расхода сессии. */
+  readonly lot_currency_count: number;
+  /** MIN валюты; при lot_currency_count = 1 — единственная валюта сессии. */
+  readonly lot_currency: string | null;
 }
 
 /** Строка списания сессии для зеркальных возвратов voidBrewSession. */
@@ -851,6 +886,43 @@ export class BrewSessionRepository {
       params,
     );
     return rows.map(rowToBrewSessionView);
+  }
+
+  /**
+   * RB-FIN2: read-модель строк для аналитики себестоимости за период
+   * (read-only: никаких записей, транзакция не требуется).
+   *
+   * - Отменённые сессии исключаются на уровне SQL (NOT EXISTS brew_void —
+   *   предикат согласован с SELECT_SESSION_VIEW_SQL), поэтому все строки
+   *   имеют voided = false (доменный агрегат всё равно исключает voided —
+   *   defensive-дубль).
+   * - Фильтр периода: `s.occurred_at >= ?` — UTC ISO-8601, лексикографическое
+   *   сравнение корректно для фиксированного формата 'Z' (прецедент list());
+   *   cutoff — bind-параметр, пользовательские данные не интерполируются в
+   *   SQL. Без `from` — ветка без фильтра («всё время», Q2=(a)).
+   * - Производная валюта сессии (RB-FIN1 Q2): lot_currency_count = 1 →
+   *   MIN(currency) — единственная валюта; 0 или >1 → null (сессия попадёт в
+   *   счётчик «без стоимости»; запрос не падает на расхождении).
+   * - Порядок строк на агрегат не влияет, но детерминирован: occurred_at
+   *   DESC, id DESC (прецедент list()).
+   */
+  async analyticsRows(options: { from?: string } = {}): Promise<readonly BrewSessionAnalyticsRow[]> {
+    const params: (string | number)[] = [];
+    let sql = SELECT_SESSION_ANALYTICS_SQL;
+    if (options.from !== undefined) {
+      sql += ' AND s.occurred_at >= ?';
+      params.push(options.from);
+    }
+    sql += ' ORDER BY s.occurred_at DESC, s.id DESC';
+    const rows = await this.db.getAll<RowSessionAnalytics>(sql, params);
+    return rows.map((row) => ({
+      occurred_at: row.occurred_at,
+      servings_count: row.servings_count,
+      calculated_cost: row.calculated_cost,
+      // SQL исключил отменённые сессии; флаг — defensive-дубль домена.
+      voided: false,
+      currency: row.lot_currency_count === 1 ? row.lot_currency : null,
+    }));
   }
 
   /**

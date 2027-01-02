@@ -96,6 +96,13 @@ function BrewList() {
           <Text style={typography.caption}>{loading ? 'Загрузка...' : `${sessions.length} шт.`}</Text>
         </View>
         <View style={styles.headerActions}>
+          {/* RB-FIN2: вход в аналитику себестоимости (Q4=(a): read-only
+              маршрут /brew/analytics). */}
+          <Button
+            label="Аналитика"
+            variant="secondary"
+            onPress={() => router.push('/brew/analytics')}
+          />
           <Button label="+ Новое" onPress={() => router.push('/brew/new')} />
         </View>
       </View>
