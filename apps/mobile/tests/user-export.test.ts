@@ -2,7 +2,8 @@
  * Тесты сборки User Export (RB-UE1, план §§2 Q1-A/Q4-A/Q6-A, критерии
  * приёмки §4): полный цикл через реальный SQLite (node:sqlite, подход
  * проекта — НЕ проверка native SQLCipher); состав артефактов (CSV +
- * JSON на каждую из 11 сущностей, порядок каталога); детерминированность
+ * JSON на каждую из 15 сущностей, RB-EXP1: +3 maintenance-сущности,
+ * порядок каталога); детерминированность
  * (повторная сборка байт-идентична); tombstone-фильтр (Q3-A);
  * нейтрализация CSV injection в полном документе (Q5-A) и lossless
  * JSON; пустая БД и пустые таблицы валидны.
@@ -46,7 +47,9 @@ async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
  * Сид: recipe (rec-002 tombstone; rec-inj — кейсы CSV injection),
  * recipe_ingredient, brew_session, coffee_lot (lot-002 tombstone),
  * inventory_movement, equipment (eq-002 tombstone), recipe_equipment
- * (link-002 tombstone). recipe_snapshot/recipe_snapshot_ingredient/brew_void
+ * (link-002 tombstone), maintenance_rule/event/void (RB-EXP1:
+ * rule-002 tombstone; evt-001 — injection-кейсы notes; mv-001 —
+ * отмена evt-002). recipe_snapshot/recipe_snapshot_ingredient/brew_void
  * остаются пустыми — проверка «пустая таблица валидна» в полном документе
  * (включая brew_log_coffee_consumption — RB-CONS1).
  */
@@ -183,6 +186,56 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-22T09:30:00.000Z', DEVICE_ID,
     ],
   );
+  // Maintenance (RB-EXP1): rule-002 tombstone ПЕРЕД rule-001 — проверка
+  // tombstone-фильтра и порядка PK ASC; события и отмена — после правил
+  // (FK-порядок: equipment уже засеяно выше). CHECK-ограничения 009
+  // соблюдены: rule_type = 'interval_days', interval_days > 0.
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'rule-002', 'eq-001', 'interval_days', 45,
+      '2026-12-01T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'rule-001', 'eq-001', 'interval_days', 30,
+      '2026-12-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z', null,
+    ],
+  );
+  // maintenance_event: evt-002 до evt-001 — проверка ORDER BY id ASC
+  // независимо от порядка вставки (append-only, hasTombstone=false).
+  // notes evt-001 — кейс CSV injection: '=', '+', кавычки, перевод строки.
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'evt-002', 'rule-001', 'eq-001', '2026-12-28T09:00:00.000Z',
+      'Replace gasket, "o-ring"', '2026-12-28T09:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'evt-001', 'rule-001', 'eq-001', '2026-12-22T09:00:00.000Z',
+      '=CMD|calc\n+danger, "quoted"', '2026-12-22T09:00:00.000Z',
+    ],
+  );
+  // maintenance_void: отмена evt-002 (UNIQUE по maintenance_event_id —
+  // одна отмена на событие); reason — injection-символы для CSV-кейса.
+  await db.run(
+    'INSERT INTO maintenance_void (op_id, correction_of, maintenance_event_id,'
+      + ' occurred_at, device_id, reason) VALUES (?,?,?,?,?,?)',
+    [
+      'mv-001', 'evt-002', 'evt-002', '2026-12-29T10:00:00.000Z', DEVICE_ID,
+      '+danger, =CMD|"reason"',
+    ],
+  );
 }
 
 function artifactByName(
@@ -207,11 +260,11 @@ describe('buildUserExport — пустая БД', () => {
     await db.close();
   });
 
-  it('24 артефакта (12 сущностей × CSV+JSON) в порядке каталога', async () => {
+  it('30 артефактов (15 сущностей × CSV+JSON) в порядке каталога', async () => {
     const result = await buildUserExport(db);
     expect(result.artifacts.map((artifact) => artifact.fileName))
       .toEqual(EXPECTED_ARTIFACT_NAMES);
-    expect(result.entitySummaries).toHaveLength(12);
+    expect(result.entitySummaries).toHaveLength(15);
   });
 
   it('CSV — только заголовки с CRLF; JSON — пустой массив', async () => {
@@ -233,6 +286,17 @@ describe('buildUserExport — пустая БД', () => {
         + 'created_at,device_id,rating,notes,photo_ref,actual_brew_time_s,'
         + 'actual_yield_g,calculated_cost',
     );
+    // RB-EXP1: maintenance-CSV — только заголовки (пустые таблицы валидны).
+    const ruleCsv = artifactByName(result, 'maintenance_rule.csv');
+    expect(ruleCsv.trimEnd()).toBe(
+      'id,equipment_id,rule_type,interval_days,created_at,updated_at,deleted_at',
+    );
+    const eventCsv = artifactByName(result, 'maintenance_event.csv');
+    expect(eventCsv.trimEnd()).toBe(
+      'id,maintenance_rule_id,equipment_id,performed_at,notes,created_at',
+    );
+    expect(artifactByName(result, 'maintenance_event.json')).toBe('[]\n');
+    expect(artifactByName(result, 'maintenance_void.json')).toBe('[]\n');
   });
 
   it('все rowCount равны нулю', async () => {
@@ -259,6 +323,14 @@ describe('buildUserExport — наполненная БД', () => {
     const result = await buildUserExport(db);
     expect(result.artifacts.map((artifact) => artifact.fileName))
       .toEqual(EXPECTED_ARTIFACT_NAMES);
+    // RB-EXP1 (Q2=(a)): три maintenance-сущности — в конце каталога
+    // в порядке maintenance_rule → maintenance_event → maintenance_void.
+    expect(result.artifacts.slice(-6).map((artifact) => artifact.fileName))
+      .toEqual([
+        'maintenance_rule.csv', 'maintenance_rule.json',
+        'maintenance_event.csv', 'maintenance_event.json',
+        'maintenance_void.csv', 'maintenance_void.json',
+      ]);
   });
 
   it('rowCount по сущностям (tombstone-фильтр Q3-A учтён)', async () => {
@@ -279,6 +351,9 @@ describe('buildUserExport — наполненная БД', () => {
       recipe_equipment: 1, // link-001 (link-002 — tombstone, исключён)
       brew_session_equipment: 2, // bse-001, bse-002 (hasTombstone=false — обе экспортируются)
       brew_log_coffee_consumption: 0, // RB-CONS1: сид без потребления — «пустая таблица валидна»
+      maintenance_rule: 1, // RB-EXP1: rule-001 (rule-002 — tombstone, исключён)
+      maintenance_event: 2, // RB-EXP1: evt-001, evt-002 (append-only)
+      maintenance_void: 1, // RB-EXP1: mv-001 (append-only)
     });
   });
 
@@ -358,6 +433,56 @@ describe('buildUserExport — наполненная БД', () => {
     const linkCsv = artifactByName(result, 'recipe_equipment.csv');
     expect(linkCsv).not.toContain('link-002');
     expect(linkCsv).toContain('link-001');
+  });
+
+  it('maintenance_rule.csv: tombstone-запись исключена, порядок id ASC (RB-EXP1)', async () => {
+    const result = await buildUserExport(db);
+    const csv = artifactByName(result, 'maintenance_rule.csv');
+    expect(csv).toContain('rule-001,eq-001,interval_days,30,');
+    expect(csv).not.toContain('rule-002');
+    expect(csv).not.toContain('45');
+  });
+
+  it('maintenance_event.json: оба события, lossless, порядок id ASC (RB-EXP1)', async () => {
+    const result = await buildUserExport(db);
+    const json = artifactByName(result, 'maintenance_event.json');
+    const documents = JSON.parse(json) as Record<string, unknown>[];
+    expect(documents).toHaveLength(2);
+    expect(documents.map((doc) => doc['id'])).toEqual(['evt-001', 'evt-002']);
+    // JSON lossless: injection-символы без нейтрализации (Q5-A/Q6-A).
+    expect(documents[0]?.['notes']).toBe('=CMD|calc\n+danger, "quoted"');
+    expect(documents[0]?.['maintenance_rule_id']).toBe('rule-001');
+    expect(documents[0]?.['equipment_id']).toBe('eq-001');
+    expect(documents[1]?.['notes']).toBe('Replace gasket, "o-ring"');
+  });
+
+  it('maintenance_event.csv: injection-нейтрализация notes префиксом \' (Q5-A)', async () => {
+    const result = await buildUserExport(db);
+    const csv = artifactByName(result, 'maintenance_event.csv');
+    // evt-001 notes '=CMD|calc\n+danger, "quoted"' → префикс ' +
+    // кавычкование RFC 4180 (запятая, кавычки, перевод строки).
+    expect(csv).toContain(`'=CMD|calc\n+danger, ""quoted""`);
+    // evt-002 notes с запятой и кавычками — кавычкование.
+    expect(csv).toContain('"Replace gasket, ""o-ring"""');
+    // опасный префикс '=' без нейтрализации отсутствует.
+    expect(csv).not.toContain(',=CMD');
+  });
+
+  it('maintenance_void.csv: строка отмены, reason нейтрализован (RB-EXP1)', async () => {
+    const result = await buildUserExport(db);
+    const csv = artifactByName(result, 'maintenance_void.csv');
+    expect(csv).toContain(
+      'mv-001,evt-002,evt-002,2026-12-29T10:00:00.000Z',
+    );
+    // reason '+danger, =CMD|"reason"' → префикс '+' + кавычкование.
+    expect(csv).toContain(`'+danger, =CMD|""reason""`);
+    expect(csv).not.toContain(',+danger');
+    const json = artifactByName(result, 'maintenance_void.json');
+    const documents = JSON.parse(json) as Record<string, unknown>[];
+    expect(documents).toHaveLength(1);
+    expect(documents[0]?.['op_id']).toBe('mv-001');
+    expect(documents[0]?.['correction_of']).toBe('evt-002');
+    expect(documents[0]?.['reason']).toBe('+danger, =CMD|"reason"');
   });
 
   it('детерминизм: повторная сборка на неизменных данных байт-идентична', async () => {

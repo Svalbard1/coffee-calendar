@@ -35,7 +35,8 @@ async function createTestDb(): Promise<CoffeeCalendarDatabase> {
 
 /**
  * Компактный сид: recipe (rec-002 tombstone), recipe_ingredient,
- * brew_session, coffee_lot (lot-002 tombstone), inventory_movement.
+ * brew_session, coffee_lot (lot-002 tombstone), inventory_movement,
+ * maintenance_rule/event/void (RB-EXP1: rule-002 tombstone).
  * Порядок вставки НЕ совпадает с порядком PK — проверка ORDER BY PK ASC.
  * Значения только bind-параметрами; CHECK-ограничения соблюдены.
  */
@@ -180,6 +181,50 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z', null,
     ],
   );
+  // Maintenance (RB-EXP1): rule-002 tombstone ПЕРЕД rule-001; события и
+  // отмена — после правил (FK-порядок). evt-002 до evt-001 — проверка
+  // ORDER BY id ASC; CHECK 009: rule_type = 'interval_days', > 0.
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'rule-002', 'eq-001', 'interval_days', 45,
+      '2026-12-01T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'rule-001', 'eq-001', 'interval_days', 30,
+      '2026-12-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z', null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'evt-002', 'rule-001', 'eq-001', '2026-12-28T09:00:00.000Z', null,
+      '2026-12-28T09:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'evt-001', 'rule-001', 'eq-001', '2026-12-22T09:00:00.000Z', null,
+      '2026-12-22T09:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_void (op_id, correction_of, maintenance_event_id,'
+      + ' occurred_at, device_id, reason) VALUES (?,?,?,?,?,?)',
+    [
+      'mv-001', 'evt-002', 'evt-002', '2026-12-29T10:00:00.000Z', DEVICE_ID,
+      'void reason',
+    ],
+  );
 }
 
 function descriptor(entityName: string) {
@@ -191,7 +236,7 @@ function descriptor(entityName: string) {
 }
 
 describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2-A)', () => {
-  it('состав и порядок: все 12 сущностей пользовательских данных (RB-CONS1: +1)', () => {
+  it('состав и порядок: все 15 сущностей пользовательских данных (RB-EXP1: +3 maintenance)', () => {
     expect(EXPORT_ENTITIES.map((entity) => entity.entityName)).toEqual([
       'recipe',
       'recipe_ingredient',
@@ -205,6 +250,9 @@ describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2
       'recipe_equipment',
       'brew_session_equipment',
       'brew_log_coffee_consumption',
+      'maintenance_rule',
+      'maintenance_event',
+      'maintenance_void',
     ]);
   });
 
@@ -214,11 +262,13 @@ describe('каталог EXPORT_ENTITIES (инварианты плана §2 Q2
     }
   });
 
-  it('tombstone-флаги: recipe, coffee_lot, equipment, recipe_equipment (Q3-A + RB-EQ1)', () => {
+  it('tombstone-флаги: recipe, coffee_lot, equipment, recipe_equipment, maintenance_rule (Q3-A + RB-EQ1 + RB-EXP1)', () => {
     const tombstoned = EXPORT_ENTITIES
       .filter((entity) => entity.hasTombstone)
       .map((entity) => entity.entityName);
-    expect(tombstoned).toEqual(['recipe', 'coffee_lot', 'equipment', 'recipe_equipment']);
+    expect(tombstoned).toEqual([
+      'recipe', 'coffee_lot', 'equipment', 'recipe_equipment', 'maintenance_rule',
+    ]);
   });
 
   it('tombstone-таблицы содержат колонку deleted_at', () => {
@@ -309,6 +359,24 @@ describe('readEntityRows (реальный SQLite, node:sqlite)', () => {
     expect(equipmentRows.map((row) => row['id'])).toEqual(['eq-001']);
     const linkRows = await readEntityRows(db, descriptor('recipe_equipment'));
     expect(linkRows.map((row) => row['id'])).toEqual(['link-001']);
+  });
+
+  it('maintenance_rule: tombstone-запись исключена (Q3-A), порядок id ASC (RB-EXP1)', async () => {
+    const rows = await readEntityRows(db, descriptor('maintenance_rule'));
+    expect(rows.map((row) => row['id'])).toEqual(['rule-001']);
+    expect(rows[0]?.['rule_type']).toBe('interval_days');
+    expect(rows[0]?.['interval_days']).toBe(30);
+  });
+
+  it('maintenance_event: порядок id ASC независимо от порядка вставки (append-only)', async () => {
+    const rows = await readEntityRows(db, descriptor('maintenance_event'));
+    expect(rows.map((row) => row['id'])).toEqual(['evt-001', 'evt-002']);
+  });
+
+  it('maintenance_void: порядок op_id ASC (PK таблицы — op_id)', async () => {
+    const rows = await readEntityRows(db, descriptor('maintenance_void'));
+    expect(rows.map((row) => row['op_id'])).toEqual(['mv-001']);
+    expect(rows[0]?.['maintenance_event_id']).toBe('evt-002');
   });
 
   it('пустая таблица → пустой массив (валидно)', async () => {

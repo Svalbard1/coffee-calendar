@@ -403,7 +403,7 @@ describe('createDataStore — восстановление (Q2/Q5=(a))', () => {
 });
 
 describe('createDataStore — экспорт (Q3=(a))', () => {
-  test('полный цикл: 20 артефактов в одном контейнере, порядок каталога', async () => {
+  test('полный цикл: 30 артефактов в одном контейнере, порядок каталога', async () => {
     const db = await createTestDb('data-export-ok.db');
     await seedTestData(db);
     const files = new FakeDataFileGateway();

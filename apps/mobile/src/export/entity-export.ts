@@ -2,16 +2,17 @@
  * Каталог и чтение сущностей User Export (RB-UE1, план §2 Q2-A/Q3-A;
  * решение владельца 2026-12-27).
  *
- * Состав: все 12 таблиц пользовательских данных (Q2-A + RB-EQ1:
+ * Состав: все 15 таблиц пользовательских данных (Q2-A + RB-EQ1:
  * equipment, recipe_equipment + RB-EQ3: brew_session_equipment + RB-CONS1:
- * brew_log_coffee_consumption). Колонки — полный
+ * brew_log_coffee_consumption + RB-EXP1: maintenance_rule,
+ * maintenance_event, maintenance_void). Колонки — полный
  * набор схемы в порядке объявления (идентично каталогу Full Backup;
  * колонка deleted_at сохранена — фильтрация строк и фильтрация колонок
  * разделены, утверждена только фильтрация строк).
  *
  * Tombstone-политика (Q3-A): для таблиц с tombstone-политикой
- * no-physical-delete (recipe, coffee_lot, equipment, recipe_equipment)
- * выбираются только строки
+ * no-physical-delete (recipe, coffee_lot, equipment, recipe_equipment,
+ * maintenance_rule — RB-EXP1) выбираются только строки
  * deleted_at IS NULL — User Export показывает данные, которые
  * пользователь видит в приложении; lossless-восстановление — зона
  * ответственности Full Backup (LO-7).
@@ -57,9 +58,10 @@ function deepFreeze<T>(value: T): T {
 /**
  * Каталог сущностей User Export (план §2 Q2-A: все таблицы; RB-EQ1
  * добавил equipment и recipe_equipment, RB-EQ3 добавил
- * brew_session_equipment — всего 11). Порядок
- * артефактов результата задаёт этим списком: на каждую сущность — CSV,
- * затем JSON.
+ * brew_session_equipment, RB-CONS1 добавил brew_log_coffee_consumption,
+ * RB-EXP1 добавил maintenance_rule, maintenance_event и
+ * maintenance_void — всего 15). Порядок артефактов результата задаёт
+ * этим списком: на каждую сущность — CSV, затем JSON.
  */
 export const EXPORT_ENTITIES: readonly ExportEntityDescriptor[] = deepFreeze([
   {
@@ -196,6 +198,39 @@ export const EXPORT_ENTITIES: readonly ExportEntityDescriptor[] = deepFreeze([
       'created_at', 'device_id',
     ],
     orderBy: ['id'],
+    hasTombstone: false,
+  },
+  // RB-EXP1: Maintenance-сущности (миграция 009) — три дескриптора в
+  // конце каталога (Q2=(a): порядок существующих артефактов не меняется).
+  // Колонки — полный набор DDL миграции 009 в порядке объявления.
+  {
+    entityName: 'maintenance_rule',
+    tableName: 'maintenance_rule',
+    columns: [
+      'id', 'equipment_id', 'rule_type', 'interval_days',
+      'created_at', 'updated_at', 'deleted_at',
+    ],
+    orderBy: ['id'],
+    hasTombstone: true,
+  },
+  {
+    entityName: 'maintenance_event',
+    tableName: 'maintenance_event',
+    columns: [
+      'id', 'maintenance_rule_id', 'equipment_id', 'performed_at',
+      'notes', 'created_at',
+    ],
+    orderBy: ['id'],
+    hasTombstone: false,
+  },
+  {
+    entityName: 'maintenance_void',
+    tableName: 'maintenance_void',
+    columns: [
+      'op_id', 'correction_of', 'maintenance_event_id', 'occurred_at',
+      'device_id', 'reason',
+    ],
+    orderBy: ['op_id'],
     hasTombstone: false,
   },
 ]);
