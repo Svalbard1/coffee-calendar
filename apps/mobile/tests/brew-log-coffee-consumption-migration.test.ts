@@ -134,20 +134,20 @@ async function seededExecutor(): Promise<RawSqlExecutor> {
   const executor = new NodeSqliteExecutor();
   const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
   const result = await runner.runAll();
-  expect(result.userVersion).toBe(8);
+  expect(result.userVersion).toBe(9);
   await executor.runAsync('PRAGMA foreign_keys = ON');
   await insertParents(executor);
   return executor;
 }
 
 describe('Миграция 007 (BrewLogCoffeeConsumption): полный прогон', () => {
-  it('runAll → user_version = 8', async () => {
+  it('runAll → user_version = 9', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(8);
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(result.userVersion).toBe(9);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 
   it('создана таблица brew_log_coffee_consumption с ожидаемыми колонками', async () => {
@@ -249,7 +249,7 @@ describe('Миграция 007: rebuild inventory_movement', () => {
 
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.appliedVersions).toEqual([7, 8]);
+    expect(result.appliedVersions).toEqual([7, 8, 9]);
 
     const after = await executor.getAllAsync<Record<string, unknown>>(
       'SELECT * FROM inventory_movement ORDER BY op_id',
@@ -320,15 +320,15 @@ describe('Миграция 007: rebuild inventory_movement', () => {
 });
 
 describe('Миграция 007: идемпотентность', () => {
-  it('повторный runAll идемпотентен: user_version остаётся 8, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 9, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     await insertConsumption(executor);
     await insertMovement(executor, { op_id: 'mov-p' });
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(8);
+    expect(result.userVersion).toBe(9);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(await readUserVersion(executor)).toBe(9);
     const consumptions = await executor.getFirstAsync<Record<string, unknown>>(
       'SELECT COUNT(*) AS cnt FROM brew_log_coffee_consumption',
     );

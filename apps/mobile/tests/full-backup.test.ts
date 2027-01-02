@@ -418,7 +418,7 @@ describe('buildFullBackup: пустая БД (валидный нулевой с
     const db = await createTestDb();
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
 
-    expect(result.entities.length).toBe(12);
+    expect(result.entities.length).toBe(15);
     expect(result.entities.map((entity) => entity.fileName)).toEqual(
       EXPECTED_ZIP_ORDER.slice(1),
     );

@@ -50,14 +50,14 @@ async function executorAtV7(): Promise<RawSqlExecutor> {
 }
 
 describe('Миграция 008 (BrewSessionCost): применение и схема', () => {
-  it('реестр BUILT_IN_MIGRATIONS содержит 008; runAll → user_version = 8', async () => {
+  it('реестр BUILT_IN_MIGRATIONS содержит 008; runAll → user_version = 9', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
 
-    expect(result.userVersion).toBe(8);
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(result.userVersion).toBe(9);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 
   it('brew_session получил колонку calculated_cost (INTEGER, nullable, без default)', async () => {
@@ -105,7 +105,7 @@ describe('Миграция 008 (BrewSessionCost): применение и схе
     expect(recipes).toHaveLength(1);
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 8, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 9, appliedVersions пуст', async () => {
     const executor = await executorAtV7();
     await executor.runAsync('PRAGMA foreign_keys = ON');
 
@@ -114,7 +114,7 @@ describe('Миграция 008 (BrewSessionCost): применение и схе
 
     const second = await runner.runAll();
     expect(second.appliedVersions).toEqual([]);
-    expect(second.userVersion).toBe(8);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(second.userVersion).toBe(9);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 });

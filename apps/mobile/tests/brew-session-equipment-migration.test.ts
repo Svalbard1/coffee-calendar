@@ -57,7 +57,7 @@ async function seededExecutor(): Promise<RawSqlExecutor> {
   const executor = new NodeSqliteExecutor();
   const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
   const result = await runner.runAll();
-  expect(result.userVersion).toBe(8);
+  expect(result.userVersion).toBe(9);
   await executor.runAsync('PRAGMA foreign_keys = ON');
   await executor.runAsync(
     'INSERT INTO recipe (id, name, method_code, dose_per_serving_g, status, created_at, updated_at, version)'
@@ -104,13 +104,13 @@ async function insertLink(
 }
 
 describe('Миграция 006 (BrewSessionEquipment): применение и схема', () => {
-  it('реестр BUILT_IN_MIGRATIONS содержит 006; runAll → user_version = 8', async () => {
+  it('реестр BUILT_IN_MIGRATIONS содержит 006; runAll → user_version = 9', async () => {
     const executor = new NodeSqliteExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(8);
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(result.userVersion).toBe(9);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 
   it('таблица brew_session_equipment создана с ожидаемыми колонками', async () => {
@@ -215,12 +215,12 @@ describe('Миграция 006 (BrewSessionEquipment): применение и �
     ).rejects.toThrow();
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 8, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 9, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(8);
+    expect(result.userVersion).toBe(9);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 });

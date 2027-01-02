@@ -1,6 +1,6 @@
 /**
  * Валидация Full Backup до применения (RB-BK2, LO-6 фаза 2):
- * manifest (LO-2: ровно 3 утверждённых поля, версия формата === 3),
+ * manifest (LO-2: ровно 3 утверждённых поля, версия формата === 6),
  * CSV (заголовок === каталог формата, типы строк, NOT NULL),
  * уникальность PK, FK-связи (открытый вопрос №1: FK-граф ARCHIVE).
  * CHECK-ограничения домена намеренно не дублируются (источник истины —
@@ -93,20 +93,20 @@ function recipeRow(overrides: Record<string, string | number | null> = {}): (str
 
 describe('validateManifestBytes (LO-2: ровно 3 утверждённых поля)', () => {
   const validManifest = JSON.stringify({
-    backup_format_version: 5,
+    backup_format_version: 6,
     app_version: '1.0.0',
     created_at: TS,
   });
 
   it('валидный manifest -> объект BackupManifest', () => {
     expect(validateManifestBytes(bytesOf(validManifest))).toEqual({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: '1.0.0',
       created_at: TS,
     });
   });
 
-  it('backup_format_version != 5 -> RESTORE_MANIFEST_ERROR', () => {
+  it('backup_format_version != 6 -> RESTORE_MANIFEST_ERROR', () => {
     const text = JSON.stringify({
       backup_format_version: 2,
       app_version: '1.0.0',
@@ -125,13 +125,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
   });
 
   it('отсутствует created_at -> ошибка', () => {
-    const text = JSON.stringify({ backup_format_version: 5, app_version: '1.0.0' });
+    const text = JSON.stringify({ backup_format_version: 6, app_version: '1.0.0' });
     expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
   });
 
   it('app_version пустая строка -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: '',
       created_at: TS,
     });
@@ -140,7 +140,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at без миллисекунд -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: '1.0.0',
       created_at: '2026-12-26T10:00:00Z',
     });
@@ -149,7 +149,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at с невозможной календарной датой -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: '1.0.0',
       created_at: '2026-02-30T00:00:00.000Z',
     });
@@ -158,13 +158,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('неизвестные дополнительные поля игнорируются (толерантное чтение)', () => {
     const text = JSON.stringify({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: '1.0.0',
       created_at: TS,
       schema_version: 99,
       device_id: 'unknown',
     });
-    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(5);
+    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(6);
   });
 
   it('не-объект JSON -> ошибка', () => {

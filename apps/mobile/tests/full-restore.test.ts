@@ -2,10 +2,11 @@
  * Full Restore (RB-BK2, план §§3–4, LO-6): полный цикл через реальный
  * SQLite (node:sqlite — подход проекта; НЕ проверка native SQLCipher):
  * - round-trip: buildFullBackup -> restoreFullBackup -> идентичное
- *   состояние всех 12 таблиц (включая кейсы кавычкования, NULL vs '',
- *   tombstone-записи, знаковые количества, составной PK, brew_log_coffee_consumption);
+ *   состояние всех 15 таблиц (включая кейсы кавычкования, NULL vs '',
+ *   tombstone-записи, знаковые количества, составной PK,
+ *   brew_log_coffee_consumption, maintenance_rule/event/void);
  * - идемпотентность повторного восстановления;
- * - паритет 11 DELETE-триггеров после восстановления + защита
+ * - паритет 14 DELETE-триггеров после восстановления + защита
  *   физического удаления сохраняется;
  * - недоверенный архив (CRC, отсутствующий CSV, версия формата,
  *   float в integer-колонке, FK-сирота) -> ошибка + активная БД
@@ -46,6 +47,9 @@ const ALL_TABLES = [
   'recipe_equipment',
   'brew_session_equipment',
   'brew_log_coffee_consumption',
+  'maintenance_rule',
+  'maintenance_event',
+  'maintenance_void',
 ] as const;
 
 const EXPECTED_COUNTS: Record<string, number> = {
@@ -61,6 +65,9 @@ const EXPECTED_COUNTS: Record<string, number> = {
   recipe_equipment: 2,
   brew_session_equipment: 2,
   brew_log_coffee_consumption: 2,
+  maintenance_rule: 2,
+  maintenance_event: 2,
+  maintenance_void: 1,
 };
 
 async function createTestDb(name: string): Promise<CoffeeCalendarDatabase> {
@@ -348,6 +355,52 @@ async function seedTestData(db: CoffeeCalendarDatabase): Promise<void> {
       '2026-12-22T09:30:00.000Z', DEVICE_ID,
     ],
   );
+
+  // 12. maintenance (RB-MNT1): mrule-002 привязан к tombstone equipment
+  //     eq-002 (EQ-15: связь сохраняется); mrule-001 — активное правило.
+  //     События: mev-002 с кавычками/запятыми в notes (кейс CSV),
+  //     отмена mvoid-001 — зеркало (B-8). Порядок по id ASC.
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'mrule-002', 'eq-002', 'interval_days', 60,
+      '2026-12-05T00:00:00.000Z', '2026-12-25T00:00:00.000Z',
+      '2026-12-25T00:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_rule (id, equipment_id, rule_type, interval_days,'
+      + ' created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)',
+    [
+      'mrule-001', 'eq-001', 'interval_days', 30,
+      '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', null,
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'mev-002', 'mrule-001', 'eq-001', '2026-12-21T08:00:00.000Z',
+      'Замена, "фильтр"', '2026-12-21T08:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_event (id, maintenance_rule_id, equipment_id,'
+      + ' performed_at, notes, created_at) VALUES (?,?,?,?,?,?)',
+    [
+      'mev-001', 'mrule-001', 'eq-001', '2026-12-01T09:00:00.000Z',
+      null, '2026-12-01T09:00:00.000Z',
+    ],
+  );
+  await db.run(
+    'INSERT INTO maintenance_void (op_id, correction_of, maintenance_event_id,'
+      + ' occurred_at, device_id, reason) VALUES (?,?,?,?,?,?)',
+    [
+      'mvoid-001', 'mev-002', 'mev-002', '2026-12-23T10:00:00.000Z',
+      DEVICE_ID, 'Ошибка ввода, повтор',
+    ],
+  );
 }
 
 /** Снимок таблицы: JSON строк, отсортированный (порядок не важен). */
@@ -391,7 +444,7 @@ async function rebuildArchiveWithMutation(
 }
 
 describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
-  it('состояние всех 11 таблиц идентично после восстановления', async () => {
+  it('состояние всех 15 таблиц идентично после восстановления', async () => {
     const sourceDb = await createTestDb('full-restore-source.db');
     await seedTestData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -405,7 +458,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 
     expect(result.restoredCounts).toEqual(EXPECTED_COUNTS);
     expect(result.manifest).toEqual({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -438,7 +491,7 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
 });
 
 describe('restoreFullBackup: DELETE-триггеры (LO-6 управление триггерами)', () => {
-  it('после восстановления все 11 триггеров на месте (паритет sqlite_master)', async () => {
+  it('после восстановления все 14 триггеров на месте (паритет sqlite_master)', async () => {
     const sourceDb = await createTestDb('full-restore-trg-source.db');
     await seedTestData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -488,7 +541,7 @@ describe('restoreFullBackup: полная замена активных данн
       ),
     }));
     const manifest = JSON.stringify({
-      backup_format_version: 5,
+      backup_format_version: 6,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
     });
@@ -554,7 +607,7 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
-  it('backup_format_version != 5 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
+  it('backup_format_version != 6 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
     const bumped = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
       if (fileName !== 'manifest.json') {

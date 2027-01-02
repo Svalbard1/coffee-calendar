@@ -221,13 +221,13 @@ describe('Миграция 004 (Inventory): применение v3→v4 на с
     expect(await triggerNames(executor, 'inventory_movement')).toEqual(['inventory_movement_no_physical_delete']);
   });
 
-  it('повторный runAll идемпотентен: user_version остаётся 8, appliedVersions пуст', async () => {
+  it('повторный runAll идемпотентен: user_version остаётся 9, appliedVersions пуст', async () => {
     const executor = await seededExecutor();
     const runner = new MigrationRunner(executor, BUILT_IN_MIGRATIONS);
     const result = await runner.runAll();
-    expect(result.userVersion).toBe(8);
+    expect(result.userVersion).toBe(9);
     expect(result.appliedVersions).toEqual([]);
-    expect(await readUserVersion(executor)).toBe(8);
+    expect(await readUserVersion(executor)).toBe(9);
   });
 });
 
