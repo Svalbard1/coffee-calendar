@@ -38,8 +38,10 @@ export class BackupError extends Error {
 export type RestoreErrorCode =
   /** Архив ZIP нарушен: структура, CRC32, метод сжатия или отсутствует manifest.json. */
   | 'RESTORE_ARCHIVE_ERROR'
-  /** manifest.json невалиден: состав полей, backup_format_version != 1, некорректные значения. */
+  /** manifest.json невалиден: состав полей, backup_format_version != 7, невалидные значения, некорректная форма checksums. */
   | 'RESTORE_MANIFEST_ERROR'
+  /** Контрольная сумма артефакта не совпадает с manifest (RB-CSM1): sha256 байтов CSV отличается от записанного. */
+  | 'RESTORE_CHECKSUM_ERROR'
   /** CSV нарушен: заголовок не совпадает с каталогом формата, структура полей повреждена, отсутствует файл сущности. */
   | 'RESTORE_CSV_ERROR'
   /** Недопустимое значение строки: не integer, не ISO 8601 UTC, невалидный JSON, пустое значение в NOT NULL-колонке, дубликат PK. */

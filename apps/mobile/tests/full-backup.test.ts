@@ -2,7 +2,8 @@
  * Тесты сборки Full Backup (RB-BK1, план §§2.1–2.4, критерии приёмки
  * §3): полный цикл через реальный SQLite (node:sqlite, подход проекта —
  * НЕ проверка native SQLCipher), детерминированность байтов, состав
- * архива, manifest минимального состава (LO-2), CSV round-trip
+ * архива, manifest минимального состава (LO-2) с checksums (RB-CSM1:
+ * 15 записей, порядок = каталог, manifest.json исключён), CSV round-trip
  * (RFC 4180 кавычкование, отличие null от пустой строки), порядок строк
  * по PK ASC, включение tombstone-записей, валидация входа.
  */
@@ -14,6 +15,7 @@ import { APP_VERSION } from '../src/backup/app-version';
 import { BACKUP_FORMAT_VERSION, manifestToJson } from '../src/backup/backup-manifest';
 import { BACKUP_ENTITIES } from '../src/backup/entity-export';
 import { backupFileName, buildFullBackup } from '../src/backup/full-backup';
+import { sha256Hex } from '../src/backup/sha256';
 import { FakeCsprng } from './test-utils/fake-csprng';
 import { FakeSecureStore } from './test-utils/fake-secure-store';
 import { NodeSqliteExecutor } from './test-utils/node-sqlite-executor';
@@ -23,6 +25,7 @@ import { readZip } from './test-utils/zip-reader';
 const NOW_ISO = '2026-12-26T10:00:00.000Z';
 const DEVICE_ID = '550e8400-e29b-41d4-a716-446655440000';
 const TEXT_DECODER = new TextDecoder();
+const TEXT_ENCODER = new TextEncoder();
 
 /** Ожидаемый порядок файлов архива (manifest первым, затем каталог). */
 const EXPECTED_ZIP_ORDER = [
@@ -414,7 +417,7 @@ async function expectBackupErrorCode(promise: Promise<unknown>, code: string): P
 }
 
 describe('buildFullBackup: пустая БД (валидный нулевой случай)', () => {
-  it('12 CSV только с заголовками; manifest валиден; архив из 13 записей', async () => {
+  it('пустая БД: 15 CSV только с заголовками; manifest валиден; архив из 16 записей', async () => {
     const db = await createTestDb();
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
 
@@ -432,6 +435,13 @@ describe('buildFullBackup: пустая БД (валидный нулевой с
       backup_format_version: BACKUP_FORMAT_VERSION,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
+      // RB-CSM1: sha256 по байтам каждого CSV (порядок каталога).
+      checksums: Object.fromEntries(
+        result.entities.map((entity) => [
+          entity.fileName,
+          sha256Hex(TEXT_ENCODER.encode(entity.csv)),
+        ]),
+      ),
     });
 
     const { entries } = readZip(result.zipBytes);
@@ -599,16 +609,32 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(TEXT_DECODER.decode(entries[0]!.data)).toBe(manifestToJson(result.manifest));
   });
 
-  it('manifest внутри архива: ровно три утверждённых поля (LO-2)', async () => {
+  it('manifest внутри архива: ровно четыре утверждённых поля (LO-2) + checksums (RB-CSM1)', async () => {
     const db = await createTestDb();
     await seedTestData(db);
     const result = await buildFullBackup(db, { nowIso: () => NOW_ISO });
     const { entries } = readZip(result.zipBytes);
     const manifest = JSON.parse(TEXT_DECODER.decode(entries[0]!.data)) as Record<string, unknown>;
-    expect(Object.keys(manifest)).toEqual(['backup_format_version', 'app_version', 'created_at']);
+    expect(Object.keys(manifest)).toEqual([
+      'backup_format_version',
+      'app_version',
+      'created_at',
+      'checksums',
+    ]);
     expect(manifest['backup_format_version']).toBe(BACKUP_FORMAT_VERSION);
     expect(manifest['app_version']).toBe(APP_VERSION);
     expect(manifest['created_at']).toBe(NOW_ISO);
+
+    // RB-CSM1: 15 записей checksums в порядке каталога, manifest.json
+    // исключён; каждое значение — sha256-хеш байтов соответствующего CSV.
+    const checksums = manifest['checksums'] as Record<string, string>;
+    expect(Object.keys(checksums)).toEqual(EXPECTED_ZIP_ORDER.slice(1));
+    expect(Object.keys(checksums)).not.toContain('manifest.json');
+    const entriesByName = new Map(entries.map((entry) => [entry.name, entry.data]));
+    for (const [fileName, digest] of Object.entries(checksums)) {
+      expect(digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(digest).toBe(sha256Hex(entriesByName.get(fileName)!));
+    }
   });
 
   it('имя файла детерминировано от created_at (план §2.4)', async () => {
@@ -627,6 +653,8 @@ describe('buildFullBackup: сидированная БД (полный цикл)
     expect(Buffer.from(first.zipBytes).equals(Buffer.from(second.zipBytes))).toBe(true);
     expect(first.fileName).toBe(second.fileName);
     expect(first.manifest).toEqual(second.manifest);
+    // RB-CSM1: manifest — идентичные байты двух прогонов (детерминизм).
+    expect(manifestToJson(first.manifest)).toBe(manifestToJson(second.manifest));
   });
 
   it('некорректный nowIso → BACKUP_SERIALIZATION_ERROR (fail fast, без частичного артефакта)', async () => {

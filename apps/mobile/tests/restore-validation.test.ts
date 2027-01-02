@@ -1,10 +1,13 @@
 /**
  * Валидация Full Backup до применения (RB-BK2, LO-6 фаза 2):
- * manifest (LO-2: ровно 3 утверждённых поля, версия формата === 6),
- * CSV (заголовок === каталог формата, типы строк, NOT NULL),
+ * manifest (LO-2: ровно 4 утверждённых поля, версия формата === 7,
+ * checksums v7), CSV (заголовок === каталог формата, типы строк, NOT NULL),
  * уникальность PK, FK-связи (открытый вопрос №1: FK-граф ARCHIVE).
  * CHECK-ограничения домена намеренно не дублируются (источник истины —
  * схема SQLite; срабатывают на INSERT внутри транзакции).
+ * RB-CSM1: verifyArtifactChecksums — sha256-сверка артефактов с manifest
+ * (первое расхождение → RESTORE_CHECKSUM_ERROR; отсутствующий артефакт
+ * пропускается — полнота архива зона parseAllEntities).
  */
 import { serializeCsv } from '../src/backup/csv-serializer';
 import { BACKUP_ENTITIES } from '../src/backup/entity-export';
@@ -22,7 +25,11 @@ import {
   validateManifestBytes,
   validateRelations,
   validateUniqueKeys,
+  verifyArtifactChecksums,
 } from '../src/backup/restore-validation';
+import { buildManifest } from '../src/backup/backup-manifest';
+import { sha256Hex } from '../src/backup/sha256';
+import type { BackupManifest } from '../src/backup/types';
 import type { ZipArchiveEntry } from '../src/backup/zip-reader';
 
 const ENCODER = new TextEncoder();
@@ -67,6 +74,18 @@ function bytesOf(text: string): Uint8Array {
   return ENCODER.encode(text);
 }
 
+/**
+ * Shape-валидные checksums (RB-CSM1): 15 ключей = имена CSV каталога
+ * формата, детерминированные hex64. Соответствие реальным байтам
+ * артефактов проверяет отдельный describe verifyArtifactChecksums.
+ */
+const VALID_CHECKSUMS: Readonly<Record<string, string>> = Object.fromEntries(
+  RESTORE_ENTITIES.map((spec, index) => [
+    spec.csvFile,
+    (index + 1).toString(16).padStart(64, '0'),
+  ]),
+);
+
 function recipeRow(overrides: Record<string, string | number | null> = {}): (string | number | null)[] {
   const spec = specOf('recipe');
   return rowFromSpec(spec, {
@@ -91,27 +110,39 @@ function recipeRow(overrides: Record<string, string | number | null> = {}): (str
   });
 }
 
-describe('validateManifestBytes (LO-2: ровно 3 утверждённых поля)', () => {
+describe('validateManifestBytes (LO-2: ровно 4 утверждённых поля, версия 7)', () => {
   const validManifest = JSON.stringify({
-    backup_format_version: 6,
+    backup_format_version: 7,
     app_version: '1.0.0',
     created_at: TS,
+    checksums: VALID_CHECKSUMS,
   });
 
   it('валидный manifest -> объект BackupManifest', () => {
     expect(validateManifestBytes(bytesOf(validManifest))).toEqual({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: '1.0.0',
       created_at: TS,
+      checksums: VALID_CHECKSUMS,
     });
   });
 
-  it('backup_format_version != 6 -> RESTORE_MANIFEST_ERROR', () => {
+  it('backup_format_version != 7 -> RESTORE_MANIFEST_ERROR', () => {
     const text = JSON.stringify({
       backup_format_version: 2,
       app_version: '1.0.0',
       created_at: TS,
     });
+    expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
+  });
+
+  it('legacy-архив v6 -> отклонён (RB-CSM1 Q3=(a): строгий отказ по версии)', () => {
+    const text = JSON.stringify({ backup_format_version: 6, app_version: '1.0.0', created_at: TS });
+    expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
+  });
+
+  it('будущая версия 8 -> отклонена', () => {
+    const text = JSON.stringify({ backup_format_version: 8, app_version: '1.0.0', created_at: TS });
     expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
   });
 
@@ -125,13 +156,13 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
   });
 
   it('отсутствует created_at -> ошибка', () => {
-    const text = JSON.stringify({ backup_format_version: 6, app_version: '1.0.0' });
+    const text = JSON.stringify({ backup_format_version: 7, app_version: '1.0.0' });
     expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
   });
 
   it('app_version пустая строка -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: '',
       created_at: TS,
     });
@@ -140,7 +171,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at без миллисекунд -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: '1.0.0',
       created_at: '2026-12-26T10:00:00Z',
     });
@@ -149,7 +180,7 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('created_at с невозможной календарной датой -> ошибка', () => {
     const text = JSON.stringify({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: '1.0.0',
       created_at: '2026-02-30T00:00:00.000Z',
     });
@@ -158,13 +189,14 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('неизвестные дополнительные поля игнорируются (толерантное чтение)', () => {
     const text = JSON.stringify({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: '1.0.0',
       created_at: TS,
+      checksums: VALID_CHECKSUMS,
       schema_version: 99,
       device_id: 'unknown',
     });
-    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(6);
+    expect(validateManifestBytes(bytesOf(text)).backup_format_version).toBe(7);
   });
 
   it('не-объект JSON -> ошибка', () => {
@@ -181,6 +213,162 @@ describe('validateManifestBytes (LO-2: ровно 3 утверждённых п�
 
   it('невалидный JSON -> ошибка', () => {
     expectErrorCode(() => validateManifestBytes(bytesOf('{broken')), 'RESTORE_MANIFEST_ERROR');
+  });
+});
+
+describe('validateManifestBytes: форма checksums (RB-CSM1)', () => {
+  const withChecksums = (checksums: unknown): string =>
+    JSON.stringify({
+      backup_format_version: 7,
+      app_version: '1.0.0',
+      created_at: TS,
+      checksums,
+    });
+
+  it('checksums отсутствует -> RESTORE_MANIFEST_ERROR', () => {
+    const text = JSON.stringify({
+      backup_format_version: 7,
+      app_version: '1.0.0',
+      created_at: TS,
+    });
+    expectErrorCode(() => validateManifestBytes(bytesOf(text)), 'RESTORE_MANIFEST_ERROR');
+  });
+
+  const nonObjectCases: Array<[string, unknown]> = [
+    ['массив', []],
+    ['строка', 'text'],
+    ['null', null],
+    ['число', 7],
+  ];
+  it.each(nonObjectCases)('checksums не объект (%s) -> RESTORE_MANIFEST_ERROR', (_label, value) => {
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums(value))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  it('пустой объект -> RESTORE_MANIFEST_ERROR', () => {
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums({}))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  it('пропущен ключ каталога (14 из 15) -> RESTORE_MANIFEST_ERROR', () => {
+    const checksums: Record<string, string> = { ...VALID_CHECKSUMS };
+    delete checksums['recipe.csv'];
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums(checksums))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  it('лишний ключ (16 записей) -> RESTORE_MANIFEST_ERROR', () => {
+    const checksums = { ...VALID_CHECKSUMS, 'extra.csv': '0'.repeat(64) };
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums(checksums))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  it('manifest.json вместо CSV-ключа при верном количестве -> RESTORE_MANIFEST_ERROR', () => {
+    const checksums: Record<string, string> = { ...VALID_CHECKSUMS };
+    delete checksums['recipe.csv'];
+    checksums['manifest.json'] = '0'.repeat(64);
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums(checksums))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  const nonHexCases: Array<[string, string]> = [
+    ['верхний регистр', 'A'.repeat(64)],
+    ['63 символа', 'a'.repeat(63)],
+    ['65 символов', 'a'.repeat(65)],
+    ['не-hex символы', 'z'.repeat(64)],
+    ['пустая строка', ''],
+  ];
+  it.each(nonHexCases)('значение не hex64 нижнего регистра (%s) -> RESTORE_MANIFEST_ERROR', (_label, value) => {
+    const checksums = { ...VALID_CHECKSUMS, 'recipe.csv': value };
+    expectErrorCode(
+      () => validateManifestBytes(bytesOf(withChecksums(checksums))),
+      'RESTORE_MANIFEST_ERROR',
+    );
+  });
+
+  it('валидный checksums -> манифест проходит (15 ключей каталога)', () => {
+    const manifest = validateManifestBytes(bytesOf(withChecksums(VALID_CHECKSUMS)));
+    expect(Object.keys(manifest.checksums)).toHaveLength(15);
+    expect(manifest.checksums).toEqual(VALID_CHECKSUMS);
+  });
+});
+
+describe('verifyArtifactChecksums (RB-CSM1)', () => {
+  /** Записи с реальными даджестами: manifest строится из sha256 байтов CSV. */
+  function checksummedArchive(): {
+    readonly manifest: BackupManifest;
+    readonly entries: ZipArchiveEntry[];
+  } {
+    const entries: ZipArchiveEntry[] = RESTORE_ENTITIES.map((spec) => ({
+      name: spec.csvFile,
+      data: bytesOf(csvOf(spec, [])),
+    }));
+    const checksums: Record<string, string> = {};
+    for (const entry of entries) {
+      checksums[entry.name] = sha256Hex(entry.data);
+    }
+    const manifest = buildManifest({ appVersion: '1.0.0', createdAt: TS, checksums });
+    return { manifest, entries };
+  }
+
+  /** Подмена первого байта артефакта (даджест гарантированно меняется). */
+  function tamperFirstByte(entries: ZipArchiveEntry[], fileName: string): ZipArchiveEntry[] {
+    return entries.map((entry) =>
+      entry.name === fileName
+        ? {
+            name: entry.name,
+            data: Uint8Array.from([entry.data[0]! ^ 0xff, ...entry.data.slice(1)]),
+          }
+        : entry,
+    );
+  }
+
+  it('все артефакты совпадают -> без ошибки', () => {
+    const { manifest, entries } = checksummedArchive();
+    expect(() => verifyArtifactChecksums(manifest, entries)).not.toThrow();
+  });
+
+  it('подмена байта одного артефакта -> RESTORE_CHECKSUM_ERROR с именем файла', () => {
+    const { manifest, entries } = checksummedArchive();
+    let caught: unknown;
+    try {
+      verifyArtifactChecksums(manifest, tamperFirstByte(entries, 'recipe.csv'));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(RestoreError);
+    expect((caught as RestoreError).code).toBe('RESTORE_CHECKSUM_ERROR');
+    expect((caught as RestoreError).message).toContain('recipe.csv');
+  });
+
+  it('первое расхождение в порядке каталога приоритетно', () => {
+    const { manifest, entries } = checksummedArchive();
+    const tampered = tamperFirstByte(tamperFirstByte(entries, 'recipe.csv'), 'brew_session.csv');
+    let caught: unknown;
+    try {
+      verifyArtifactChecksums(manifest, tampered);
+    } catch (error) {
+      caught = error;
+    }
+    expect((caught as RestoreError).code).toBe('RESTORE_CHECKSUM_ERROR');
+    // recipe.csv — первый артефакт каталога; его расхождение объявляется первым.
+    expect((caught as RestoreError).message).toContain('recipe.csv');
+  });
+
+  it('артефакт отсутствует в архиве -> пропущен (полнота — зона parseAllEntities)', () => {
+    const { manifest, entries } = checksummedArchive();
+    const partial = entries.filter((entry) => entry.name !== 'recipe.csv');
+    expect(() => verifyArtifactChecksums(manifest, partial)).not.toThrow();
   });
 });
 

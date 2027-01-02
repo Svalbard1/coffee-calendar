@@ -127,9 +127,9 @@ async function seedMaintenanceData(db: CoffeeCalendarDatabase): Promise<void> {
   );
 }
 
-describe('backup-каталог: формат 6 и 15 сущностей', () => {
-  it('BACKUP_FORMAT_VERSION = 6 (RB-MNT1, Q3=(a))', () => {
-    expect(BACKUP_FORMAT_VERSION).toBe(6);
+describe('backup-каталог: формат 7 и 15 сущностей', () => {
+  it('BACKUP_FORMAT_VERSION = 7 (RB-CSM1: checksums обязательны)', () => {
+    expect(BACKUP_FORMAT_VERSION).toBe(7);
   });
 
   it('BACKUP_ENTITIES: 15 сущностей, включая три maintenance', () => {
@@ -172,7 +172,7 @@ describe('maintenance backup round-trip', () => {
     await seedMaintenanceData(sourceDb);
 
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
-    expect(backup.manifest.backup_format_version).toBe(6);
+    expect(backup.manifest.backup_format_version).toBe(7);
 
     const targetDb = await createTestDb('maintenance-backup-target.db');
     const result = await restoreFullBackup(targetDb, backup.zipBytes);
@@ -246,7 +246,7 @@ describe('backup-гейт: строгий отказ старым формата
       if (name !== 'manifest.json') {
         return text;
       }
-      return text.replace(/"backup_format_version":\s*6/, '"backup_format_version": 5');
+      return text.replace(/"backup_format_version":\s*7/, '"backup_format_version": 5');
     });
     const tamperedManifest = readZip(tampered).entries.find(
       (entry) => entry.name === 'manifest.json',
@@ -261,7 +261,7 @@ describe('backup-гейт: строгий отказ старым формата
     expect((error as RestoreError).code).toBe('RESTORE_MANIFEST_ERROR');
   });
 
-  it('manifest с backup_format_version = 7 (будущий) отклоняется', async () => {
+  it('manifest с backup_format_version = 8 (будущий) отклоняется', async () => {
     const sourceDb = await createTestDb('maintenance-backup-future-source.db');
     await seedMaintenanceData(sourceDb);
     const backup = await buildFullBackup(sourceDb, { nowIso: () => NOW_ISO });
@@ -270,7 +270,7 @@ describe('backup-гейт: строгий отказ старым формата
       if (name !== 'manifest.json') {
         return text;
       }
-      return text.replace(/"backup_format_version":\s*6/, '"backup_format_version": 7');
+      return text.replace(/"backup_format_version":\s*7/, '"backup_format_version": 8');
     });
 
     const targetDb = await createTestDb('maintenance-backup-future-target.db');

@@ -16,6 +16,8 @@ import { SecureStoreKeyProvider } from '../src/db/key-provider';
 import { APP_VERSION } from '../src/backup/app-version';
 import { BackupError, RestoreError } from '../src/backup/errors';
 import { buildManifest, manifestToJson } from '../src/backup/backup-manifest';
+import { serializeCsv } from '../src/backup/csv-serializer';
+import { sha256Hex } from '../src/backup/sha256';
 import { buildFullBackup } from '../src/backup/full-backup';
 import { RESTORE_ENTITIES } from '../src/backup/restore-types';
 import { readZipArchive } from '../src/backup/zip-reader';
@@ -32,6 +34,7 @@ import { ScriptedExecutor } from './test-utils/scripted-executor';
 
 const NOW_ISO = '2026-12-26T10:00:00.000Z';
 const TEXT_DECODER = new TextDecoder();
+const TEXT_ENCODER = new TextEncoder();
 const GENERIC_ERROR_MESSAGE = 'Непредвиденная ошибка; повторите попытку.';
 
 /** Ожидаемый порядок имён артефактов экспорта (каталог RB-UE1). */
@@ -138,13 +141,30 @@ async function recipeIds(db: CoffeeCalendarDatabase): Promise<string[]> {
   return rows.map((row) => row.id);
 }
 
-/** Архив с валидным манифестом и повреждённым recipe.csv (LO-6 кейс). */
+/** Архив с валидным манифестом v7 и повреждённым recipe.csv (LO-6 кейс). */
 function brokenRestoreArchive(): Uint8Array {
-  const manifest = buildManifest({ appVersion: APP_VERSION, createdAt: NOW_ISO });
+  // Полный архив: все 15 CSV присутствуют; recipe.csv намеренно с
+  // заголовком вне каталога формата RB-BK1, остальные — header-only.
+  // Checksums (RB-CSM1) считаются по фактическим байтам, поэтому
+  // верификация проходит, а отказ наступает на уровне CSV.
+  const entries = RESTORE_ENTITIES.map((spec) => ({
+    name: spec.csvFile,
+    content: spec.csvFile === 'recipe.csv'
+      ? 'id,name\nrec-001,Ethiopia\n'
+      : serializeCsv(spec.columns.map((column) => column.name), []),
+  }));
+  const checksums: Record<string, string> = {};
+  for (const entry of entries) {
+    checksums[entry.name] = sha256Hex(TEXT_ENCODER.encode(entry.content));
+  }
+  const manifest = buildManifest({
+    appVersion: APP_VERSION,
+    createdAt: NOW_ISO,
+    checksums,
+  });
   return buildExportZip([
     { name: 'manifest.json', content: manifestToJson(manifest) },
-    // Заголовок не соответствует каталогу сущностей формата RB-BK1.
-    { name: 'recipe.csv', content: 'id,name\nrec-001,Ethiopia\n' },
+    ...entries.map((entry) => ({ name: entry.name, content: entry.content })),
   ]);
 }
 

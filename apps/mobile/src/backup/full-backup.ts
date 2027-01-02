@@ -8,16 +8,19 @@
  * Состав архива (план §2.2): manifest.json первым, затем CSV сущностей
  * в порядке каталога BACKUP_ENTITIES; плоские имена без каталогов
  * (attachments/ не создаётся — LO-5: появляется только при поддержке
- * пользовательских файлов).
+ * пользовательских файлов). manifest содержит sha256 каждого CSV
+ * (RB-CSM1: checksums в порядке каталога; manifest.json исключён —
+ * chicken-and-egg).
  *
  * Детерминизм: created_at — вход (deps.nowIso), имена файлов архива и
  * порядок записей фиксированы; повторная сборка на неизменных данных и
- * том же nowIso даёт байт-идентичный архив.
+ * том же nowIso даёт байт-идентичный архив (включая manifest).
  */
 import type { CoffeeCalendarDatabase } from '../db/database-layer';
 import { APP_VERSION } from './app-version';
 import { buildManifest, manifestToJson } from './backup-manifest';
 import { exportAllEntities } from './entity-export';
+import { sha256Hex } from './sha256';
 import type { EntityExport, FullBackupResult, ZipEntry } from './types';
 import { buildZip } from './zip-writer';
 
@@ -52,16 +55,28 @@ export async function buildFullBackup(
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
   const createdAt = nowIso();
 
-  // Валидация входа — до чтения БД (fail fast): некорректная дата
-  // копии не должна порождать частичный артефакт.
-  const manifest = buildManifest({ appVersion: APP_VERSION, createdAt });
-
   const entities = await exportAllEntities(db);
+
+  // Контрольные суммы (RB-CSM1): sha256 по байтам каждого CSV в порядке
+  // каталога BACKUP_ENTITIES (порядок вставки ключей checksums = порядок
+  // каталога — детерминированная сериализация manifest); manifest.json
+  // исключён (chicken-and-egg). buildManifest валидирует вход и форму
+  // checksums до создания артефакта (fail fast: некорректная дата не
+  // порождает частичный ZIP).
+  const csvBytesByEntity = entities.map(
+    (entity: EntityExport): Uint8Array => textEncoder.encode(entity.csv),
+  );
+  const checksums: Record<string, string> = {};
+  for (let i = 0; i < entities.length; i += 1) {
+    checksums[entities[i].fileName] = sha256Hex(csvBytesByEntity[i]);
+  }
+  const manifest = buildManifest({ appVersion: APP_VERSION, createdAt, checksums });
+
   const entries: ZipEntry[] = [
     { name: 'manifest.json', bytes: textEncoder.encode(manifestToJson(manifest)) },
-    ...entities.map((entity: EntityExport): ZipEntry => ({
+    ...entities.map((entity: EntityExport, index: number): ZipEntry => ({
       name: entity.fileName,
-      bytes: textEncoder.encode(entity.csv),
+      bytes: csvBytesByEntity[index],
     })),
   ];
 

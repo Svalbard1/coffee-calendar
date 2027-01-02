@@ -9,8 +9,8 @@
  * - паритет 14 DELETE-триггеров после восстановления + защита
  *   физического удаления сохраняется;
  * - недоверенный архив (CRC, отсутствующий CSV, версия формата,
- *   float в integer-колонке, FK-сирота) -> ошибка + активная БД
- *   нетронута (LO-6: атомарность via ROLLBACK);
+ *   расхождение checksums, float в integer-колонке, FK-сирота) ->
+ *   ошибка + активная БД нетронута (LO-6: атомарность via ROLLBACK);
  * - полная замена: пустой архив очищает активные данные.
  */
 import { BUILT_IN_MIGRATIONS } from '../src/db/migrations';
@@ -21,6 +21,7 @@ import { RestoreError } from '../src/backup/errors';
 import { APP_VERSION } from '../src/backup/app-version';
 import { buildFullBackup } from '../src/backup/full-backup';
 import { restoreFullBackup } from '../src/backup/full-restore';
+import { sha256Hex } from '../src/backup/sha256';
 import { RESTORE_DELETE_TRIGGER_NAMES, RESTORE_ENTITIES } from '../src/backup/restore-types';
 import { serializeCsv } from '../src/backup/csv-serializer';
 import { readZip } from './test-utils/zip-reader';
@@ -443,6 +444,42 @@ async function rebuildArchiveWithMutation(
   return buildZip(newEntries);
 }
 
+/**
+ * Пересобирает архив с мутацией CSV И обновляет checksum изменённого
+ * артефакта в manifest (RB-CSM1): тесты уровня parse/apply (float, FK,
+ * дубликаты PK) должны достигать своей целевой ошибки, а не быть
+ * отклонёнными на этапе сверки контрольных сумм.
+ */
+async function rebuildArchiveWithChecksumUpdate(
+  zipBytes: Uint8Array,
+  mutate: (fileName: string, text: string) => string | null,
+): Promise<Uint8Array> {
+  const { entries } = readZip(zipBytes);
+  const manifestEntry = entries.find((entry) => entry.name === 'manifest.json')!;
+  const manifest = JSON.parse(DECODER.decode(manifestEntry.data)) as {
+    checksums: Record<string, string>;
+  };
+  const newEntries: { name: string; bytes: Uint8Array }[] = [];
+  for (const entry of entries) {
+    if (entry.name === 'manifest.json') {
+      continue;
+    }
+    const replacement = mutate(entry.name, DECODER.decode(entry.data));
+    if (replacement === null) {
+      continue;
+    }
+    const bytes = ENCODER.encode(replacement);
+    if (Object.hasOwn(manifest.checksums, entry.name)) {
+      manifest.checksums[entry.name] = sha256Hex(bytes);
+    }
+    newEntries.push({ name: entry.name, bytes });
+  }
+  return buildZip([
+    { name: 'manifest.json', bytes: ENCODER.encode(JSON.stringify(manifest)) },
+    ...newEntries,
+  ]);
+}
+
 describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
   it('состояние всех 15 таблиц идентично после восстановления', async () => {
     const sourceDb = await createTestDb('full-restore-source.db');
@@ -457,10 +494,18 @@ describe('restoreFullBackup: round-trip Full Backup -> Full Restore', () => {
     expect(targetSnapshot).toEqual(sourceSnapshot);
 
     expect(result.restoredCounts).toEqual(EXPECTED_COUNTS);
+    // RB-CSM1: manifest v7 — ровно 4 утверждённых поля, checksums =
+    // sha256 байтов каждого CSV (manifest.json исключён).
     expect(result.manifest).toEqual({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
+      checksums: Object.fromEntries(
+        backup.entities.map((entity) => [
+          entity.fileName,
+          sha256Hex(ENCODER.encode(entity.csv)),
+        ]),
+      ),
     });
   });
 
@@ -540,10 +585,17 @@ describe('restoreFullBackup: полная замена активных данн
         serializeCsv(spec.columns.map((column) => column.name), []),
       ),
     }));
+    // RB-CSM1: checksums обязателен и должен совпадать с байтами
+    // header-only CSV (верификация проходит до применения).
+    const checksums: Record<string, string> = {};
+    for (const entry of emptyEntries) {
+      checksums[entry.name] = sha256Hex(entry.bytes);
+    }
     const manifest = JSON.stringify({
-      backup_format_version: 6,
+      backup_format_version: 7,
       app_version: APP_VERSION,
       created_at: NOW_ISO,
+      checksums,
     });
     const emptyArchive = buildZip([
       { name: 'manifest.json', bytes: ENCODER.encode(manifest) },
@@ -607,7 +659,7 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
-  it('backup_format_version != 6 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
+  it('backup_format_version != 7 -> RESTORE_MANIFEST_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
     const bumped = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
       if (fileName !== 'manifest.json') {
@@ -626,9 +678,26 @@ describe('restoreFullBackup: недоверенный архив (активна
     expect(await dbSnapshot(targetDb)).toEqual(before);
   });
 
+  it('подмена байта CSV без обновления checksum -> RESTORE_CHECKSUM_ERROR, БД нетронута', async () => {
+    const zipBytes = await sourceBackup();
+    // Мутация тела CSV без пересчёта checksum в manifest: верификация
+    // (RB-CSM1) должна отклонить архив ДО парсинга и до любой мутации.
+    const tampered = await rebuildArchiveWithMutation(zipBytes, (fileName, text) =>
+      fileName === 'recipe.csv' ? text.replace('V60,18,', 'V60,19,') : text,
+    );
+
+    const targetDb = await seededTarget();
+    const before = await dbSnapshot(targetDb);
+    const error = await restoreFullBackup(targetDb, tampered).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RestoreError);
+    expect((error as RestoreError).code).toBe('RESTORE_CHECKSUM_ERROR');
+    expect((error as RestoreError).message).toContain('recipe.csv');
+    expect(await dbSnapshot(targetDb)).toEqual(before);
+  });
+
   it('float в integer-колонке -> RESTORE_INVALID_ROW, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
-    const floatDose = await rebuildArchiveWithMutation(zipBytes, (fileName, text) =>
+    const floatDose = await rebuildArchiveWithChecksumUpdate(zipBytes, (fileName, text) =>
       fileName === 'recipe.csv' ? text.replace('V60,18,', 'V60,1.5,') : text,
     );
 
@@ -643,7 +712,7 @@ describe('restoreFullBackup: недоверенный архив (активна
 
   it('FK-сирота (recipe_ingredient -> ghost recipe) -> RESTORE_RELATION_ERROR, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
-    const orphan = await rebuildArchiveWithMutation(zipBytes, (fileName, text) =>
+    const orphan = await rebuildArchiveWithChecksumUpdate(zipBytes, (fileName, text) =>
       fileName === 'recipe_ingredient.csv' ? text.replaceAll('rec-001', 'ghost') : text,
     );
 
@@ -658,7 +727,7 @@ describe('restoreFullBackup: недоверенный архив (активна
 
   it('дубликат PRIMARY KEY в архиве -> RESTORE_INVALID_ROW, БД нетронута', async () => {
     const zipBytes = await sourceBackup();
-    const duplicated = await rebuildArchiveWithMutation(zipBytes, (fileName, text) => {
+    const duplicated = await rebuildArchiveWithChecksumUpdate(zipBytes, (fileName, text) => {
       if (fileName !== 'recipe.csv') {
         return text;
       }

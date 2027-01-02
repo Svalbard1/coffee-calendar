@@ -28,8 +28,11 @@
  *
  * Конвейер (LO-6: проверка ДО замены):
  * фаза 1 — чтение архива (zip-reader: структура, STORE, CRC32);
- * фаза 2 — валидация (manifest, заголовки, типы строк, PK-уники,
- *          FK-связи) — чистые функции, без БД;
+ * фаза 2 — валидация (manifest формата 7: состав полей, версия, форма
+ *          checksums; верификация sha256 каждого CSV-артефакта против
+ *          manifest — RB-CSM1; заголовки, типы строк, PK-уники,
+ *          FK-связи) — чистые функции, без БД; верификация контрольных
+ *          сумм строго до любой мутации БД (LO-6);
  * фаза 3 — применение: одна транзакция (DROP триггеров -> DELETE всего
  *          в обратном топологическом порядке -> восстановление
  *          триггеров -> INSERT в топологическом порядке -> пост-проверки
@@ -55,6 +58,7 @@ import {
   validateManifestBytes,
   validateRelations,
   validateUniqueKeys,
+  verifyArtifactChecksums,
 } from './restore-validation';
 import { readZipArchive, type ZipArchiveEntry } from './zip-reader';
 import type { BackupManifest } from './types';
@@ -152,9 +156,9 @@ async function applyRestore(
  * @returns manifest архива и количество восстановленных строк на таблицу.
  *
  * Ошибки: RestoreError (RESTORE_ARCHIVE_ERROR / RESTORE_MANIFEST_ERROR /
- * RESTORE_CSV_ERROR / RESTORE_INVALID_ROW / RESTORE_RELATION_ERROR /
- * RESTORE_APPLY_ERROR). Любая ошибка до COMMIT -> ROLLBACK -> активная
- * база нетронута (LO-6).
+ * RESTORE_CHECKSUM_ERROR / RESTORE_CSV_ERROR / RESTORE_INVALID_ROW /
+ * RESTORE_RELATION_ERROR / RESTORE_APPLY_ERROR). Любая ошибка до COMMIT
+ * -> ROLLBACK -> активная база нетронута (LO-6).
  */
 export async function restoreFullBackup(
   db: CoffeeCalendarDatabase,
@@ -164,8 +168,11 @@ export async function restoreFullBackup(
   const entries = readZipArchive(zipBytes);
   const manifestBytes = findEntryBytes(entries, MANIFEST_FILE);
 
-  // фаза 2 — валидация manifest + CSV + связи (чистые функции, до БД).
+  // фаза 2 — валидация manifest + контрольные суммы CSV + типы + связи
+  // (чистые функции, до БД). Верификация checksums строго до любой
+  // мутации БД (RB-CSM1 + LO-6).
   const manifest = validateManifestBytes(manifestBytes);
+  verifyArtifactChecksums(manifest, entries);
   const restored = parseAllEntities(entries);
   validateUniqueKeys(restored);
   validateRelations(restored);

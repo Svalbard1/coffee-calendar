@@ -3,14 +3,18 @@
  * «приложение проверяет архив, CSV-файлы, целостность данных и связи
  * между сущностями» — всё до единственной транзакции замены.
  *
- * Три уровня проверки (чистые функции, без БД):
- * 1. validateManifestBytes — состав manifest.json (3 утверждённых поля,
- *    backup_format_version === BACKUP_FORMAT_VERSION (6), ISO 8601 UTC;
- *    неизвестные поля игнорируются);
- * 2. parseEntityCsv — заголовок === каталог формата, построчная валидация
+ * Уровни проверки (чистые функции, без БД):
+ * 1. validateManifestBytes — состав manifest.json (4 утверждённых поля,
+ *    backup_format_version === BACKUP_FORMAT_VERSION (7), ISO 8601 UTC,
+ *    форма checksums: ровно имена CSV каталога формата, sha256 hex
+ *    64 символа нижнего регистра; неизвестные поля игнорируются);
+ * 2. verifyArtifactChecksums (RB-CSM1) — повторный sha256 каждого
+ *    CSV-артефакта из распакованного ZIP против manifest; первое
+ *    расхождение → RESTORE_CHECKSUM_ERROR с именем артефакта;
+ * 3. parseEntityCsv — заголовок === каталог формата, построчная валидация
  *    типов (целые без float/экспонент, ISO 8601 UTC даты, валидный JSON,
  *    пустое значение в NOT NULL-колонке — ошибка);
- * 3. validateUniqueKeys / validateRelations — дубликаты PK и FK-сироты
+ * 4. validateUniqueKeys / validateRelations — дубликаты PK и FK-сироты
  *    с контекстом (запись, колонка) БЕЗ значений полей (§8 Stage 4.1).
  *
  * CHECK-ограничения домена (enum status/type/unit, диапазоны) НАМЕРЕННО
@@ -20,6 +24,7 @@
 import { isValidIsoUtcTimestamp, BACKUP_FORMAT_VERSION } from './backup-manifest';
 import { parseCsvRecords, type CsvParsedField } from './csv-parser';
 import { RestoreError } from './errors';
+import { sha256Hex } from './sha256';
 import {
   RESTORE_ENTITIES,
   RESTORE_RELATIONS,
@@ -31,6 +36,9 @@ import type { BackupManifest } from './types';
 
 const TEXT_DECODER = new TextDecoder();
 const FATAL_TEXT_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+/** sha256 hex: ровно 64 символа нижнего регистра (RB-CSM1). */
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 /** Индекс колонки в спецификации сущности (внутренние идентификаторы). */
 function columnIndex(table: string, column: string): number {
@@ -46,11 +54,14 @@ function columnIndex(table: string, column: string): number {
 }
 
 /**
- * Валидация manifest.json (LO-2: ровно 3 утверждённых поля).
+ * Валидация manifest.json (LO-2: ровно 4 утверждённых поля).
  * Неизвестные дополнительные поля игнорируются (толерантное чтение,
  * строгая запись). backup_format_version !== BACKUP_FORMAT_VERSION —
  * отказ (кросс-версионный импорт вне среза, открытый вопрос №3 части 7
  * OWNER_DECISIONS); проверка сравнивает с константой BACKUP_FORMAT_VERSION.
+ * checksums (RB-CSM1, Q3=(a)) — ОБЯЗАТЕЛЬНЫ: объект, ровно имена всех
+ * CSV-артефактов каталога формата (1:1, без лишних и пропущенных
+ * ключей), каждое значение — sha256 hex 64 символа нижнего регистра.
  */
 export function validateManifestBytes(bytes: Uint8Array): BackupManifest {
   let text: string;
@@ -100,11 +111,82 @@ export function validateManifestBytes(bytes: Uint8Array): BackupManifest {
     );
   }
 
+  // checksums (RB-CSM1): объект; ровно имена CSV каталога формата (1:1);
+  // каждое значение — sha256 hex 64 символа нижнего регистра. Дубли
+  // ключей в JSON-документе схлопываются JSON.parse, поэтому проверка
+  // количества ключей ловит и дубли, и лишних/пропущенные имена.
+  const checksums = fields['checksums'];
+  if (typeof checksums !== 'object' || checksums === null || Array.isArray(checksums)) {
+    throw new RestoreError(
+      'RESTORE_MANIFEST_ERROR',
+      'manifest.json: checksums не объект.',
+    );
+  }
+  const expectedFileNames = new Set(RESTORE_ENTITIES.map((entity) => entity.csvFile));
+  const checksumEntries = Object.entries(checksums as Record<string, unknown>);
+  if (checksumEntries.length !== expectedFileNames.size) {
+    throw new RestoreError(
+      'RESTORE_MANIFEST_ERROR',
+      `manifest.json: checksums должен содержать ровно ${expectedFileNames.size} ключей — имена CSV каталога формата.`,
+    );
+  }
+  const parsedChecksums: Record<string, string> = {};
+  for (const [fileName, digest] of checksumEntries) {
+    if (!expectedFileNames.has(fileName)) {
+      throw new RestoreError(
+        'RESTORE_MANIFEST_ERROR',
+        `manifest.json: checksums содержит неизвестный ключ ${fileName}.`,
+      );
+    }
+    if (typeof digest !== 'string' || !SHA256_HEX_RE.test(digest)) {
+      throw new RestoreError(
+        'RESTORE_MANIFEST_ERROR',
+        `manifest.json: checksums файла ${fileName} не является 64-символьным hex нижнего регистра.`,
+      );
+    }
+    parsedChecksums[fileName] = digest;
+  }
+
   return {
     backup_format_version: formatVersion,
     app_version: appVersion,
     created_at: createdAt,
+    checksums: parsedChecksums,
   };
+}
+
+/**
+ * Верификация контрольных сумм CSV-артефактов против manifest (RB-CSM1,
+ * Q3=(a)): повторный sha256Hex по байтам каждого CSV из распакованного
+ * ZIP и сравнение с manifest. Порядок обхода = порядок ключей manifest
+ * (каталог формата, детерминирован); первое расхождение →
+ * RestoreError('RESTORE_CHECKSUM_ERROR') с именем артефакта (§8 Stage
+ * 4.1: сообщение содержит только имя файла).
+ *
+ * Артефакты, отсутствующие в архиве, здесь пропускаются: полнота
+ * архива (presence всех CSV каталога) проверяется parseAllEntities
+ * (RESTORE_CSV_ERROR), а состав ключей checksums — validateManifestBytes.
+ */
+export function verifyArtifactChecksums(
+  manifest: BackupManifest,
+  entries: readonly ZipArchiveEntry[],
+): void {
+  const byName = new Map<string, Uint8Array>();
+  for (const entry of entries) {
+    byName.set(entry.name, entry.data);
+  }
+  for (const [fileName, expectedDigest] of Object.entries(manifest.checksums)) {
+    const data = byName.get(fileName);
+    if (data === undefined) {
+      continue;
+    }
+    if (sha256Hex(data) !== expectedDigest) {
+      throw new RestoreError(
+        'RESTORE_CHECKSUM_ERROR',
+        `Артефакт ${fileName}: sha256 не совпадает с manifest.`,
+      );
+    }
+  }
 }
 
 /**
