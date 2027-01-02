@@ -296,7 +296,10 @@ function RenameForm({
       <TextField
         label="Новое название"
         value={name}
-        onChangeText={setName}
+        onChangeText={(text) => {
+          setName(text);
+          setLocalError(null);
+        }}
         placeholder={lot.name}
       />
       <Button
@@ -358,14 +361,20 @@ function AdjustmentForm({
       <TextField
         label="Количество, г (±)"
         value={quantity}
-        onChangeText={setQuantity}
+        onChangeText={(text) => {
+          setQuantity(text);
+          setLocalError(null);
+        }}
         placeholder="Например: -25"
         keyboardType="numeric"
       />
       <TextField
         label="Заметка (обязательно)"
         value={note}
-        onChangeText={setNote}
+        onChangeText={(text) => {
+          setNote(text);
+          setLocalError(null);
+        }}
         placeholder="Причина корректировки"
         multiline
       />

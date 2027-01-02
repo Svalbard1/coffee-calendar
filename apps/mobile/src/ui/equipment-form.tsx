@@ -340,6 +340,7 @@ export function EquipmentForm({
 
   const setSetting = (key: string, value: boolean | string): void => {
     setSettings((previous) => ({ ...previous, [key]: value }));
+    setLocalError(null);
   };
 
   const submit = async (): Promise<void> => {
@@ -404,7 +405,10 @@ export function EquipmentForm({
                   key={entry.code}
                   label={entry.display_name}
                   selected={entry.code === typeCode}
-                  onPress={() => setTypeCode(entry.code)}
+                  onPress={() => {
+                    setTypeCode(entry.code);
+                    setLocalError(null);
+                  }}
                 />
               ))}
             </View>
@@ -414,31 +418,46 @@ export function EquipmentForm({
         <TextField
           label="Название"
           value={name}
-          onChangeText={setName}
+          onChangeText={(text) => {
+            setName(text);
+            setLocalError(null);
+          }}
           placeholder="Например: помольник Eureka"
         />
         <TextField
           label="Производитель (необязательно)"
           value={manufacturer}
-          onChangeText={setManufacturer}
+          onChangeText={(text) => {
+            setManufacturer(text);
+            setLocalError(null);
+          }}
           placeholder="Например: Eureka"
         />
         <TextField
           label="Модель (необязательно)"
           value={model}
-          onChangeText={setModel}
+          onChangeText={(text) => {
+            setModel(text);
+            setLocalError(null);
+          }}
           placeholder="Например: M2"
         />
         <TextField
           label="Дата покупки, ГГГГ-ММ-ДД (необязательно)"
           value={purchasedAt}
-          onChangeText={setPurchasedAt}
+          onChangeText={(text) => {
+            setPurchasedAt(text);
+            setLocalError(null);
+          }}
           placeholder="2026-12-30"
         />
         <TextField
           label="Заметки (необязательно)"
           value={notes}
-          onChangeText={setNotes}
+          onChangeText={(text) => {
+            setNotes(text);
+            setLocalError(null);
+          }}
           placeholder="Например: поверена сервисом"
           multiline
         />
