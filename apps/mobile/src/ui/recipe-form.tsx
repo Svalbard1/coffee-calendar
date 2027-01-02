@@ -214,14 +214,18 @@ export function RecipeForm({
     setIngredients((current) =>
       current.map((item, i) => (i === index ? { ...item, ...patch } : item)),
     );
+    // RB-FIX1: любое изменение входных данных сбрасывает локальную ошибку.
+    setLocalError(null);
   }
 
   function addIngredient() {
     setIngredients((current) => [...current, { type: 'MILK', shareBps: '', quantity: '', unit: 'ML' }]);
+    setLocalError(null);
   }
 
   function removeIngredient(index: number) {
     setIngredients((current) => current.filter((_, i) => i !== index));
+    setLocalError(null);
   }
 
   async function submit() {
@@ -333,7 +337,7 @@ export function RecipeForm({
           <ErrorBanner message={localError ?? error ?? ''} />
         )}
 
-        <TextField label="Название" value={name} onChangeText={setName} placeholder="Например: утренняя воронка" />
+        <TextField label="Название" value={name} onChangeText={(text) => { setName(text); setLocalError(null); }} placeholder="Например: утренняя воронка" />
 
         <Text style={typography.label}>МЕТОД</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
@@ -342,7 +346,10 @@ export function RecipeForm({
               key={item.code}
               label={item.displayName}
               selected={item.code === methodCode}
-              onPress={() => setMethodCode(item.code)}
+              onPress={() => {
+                setMethodCode(item.code);
+                setLocalError(null);
+              }}
             />
           ))}
         </ScrollView>
@@ -350,7 +357,10 @@ export function RecipeForm({
         <TextField
           label="Доза на порцию, г"
           value={doseG}
-          onChangeText={setDoseG}
+          onChangeText={(text) => {
+            setDoseG(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 18"
           keyboardType="numeric"
         />
@@ -420,8 +430,8 @@ export function RecipeForm({
         )}
 
         <Text style={typography.label}>ПОДРОБНО (необязательно)</Text>
-        <TextField label="Описание" value={description} onChangeText={setDescription} multiline placeholder="Краткое описание рецепта" />
-        <TextField label="Заметки" value={notes} onChangeText={setNotes} multiline placeholder="Личные заметки" />
+        <TextField label="Описание" value={description} onChangeText={(text) => { setDescription(text); setLocalError(null); }} multiline placeholder="Краткое описание рецепта" />
+        <TextField label="Заметки" value={notes} onChangeText={(text) => { setNotes(text); setLocalError(null); }} multiline placeholder="Личные заметки" />
 
         <View style={styles.chipRow}>
           {GRIND_LABELS.map((item) => (
@@ -429,18 +439,21 @@ export function RecipeForm({
               key={item.code}
               label={item.label}
               selected={grindSize === item.code}
-              onPress={() => setGrindSize(grindSize === item.code ? null : item.code)}
+              onPress={() => {
+                setGrindSize(grindSize === item.code ? null : item.code);
+                setLocalError(null);
+              }}
             />
           ))}
         </View>
 
         <View style={styles.gridRow}>
-          <TextField label="Порций по умолчанию" value={defaultServings} onChangeText={setDefaultServings} placeholder="—" keyboardType="numeric" style={styles.gridField} />
-          <TextField label="Вода, мл" value={waterMl} onChangeText={setWaterMl} placeholder="—" keyboardType="numeric" style={styles.gridField} />
+          <TextField label="Порций по умолчанию" value={defaultServings} onChangeText={(text) => { setDefaultServings(text); setLocalError(null); }} placeholder="—" keyboardType="numeric" style={styles.gridField} />
+          <TextField label="Вода, мл" value={waterMl} onChangeText={(text) => { setWaterMl(text); setLocalError(null); }} placeholder="—" keyboardType="numeric" style={styles.gridField} />
         </View>
         <View style={styles.gridRow}>
-          <TextField label="Время, с" value={brewTimeS} onChangeText={setBrewTimeS} placeholder="—" keyboardType="numeric" style={styles.gridField} />
-          <TextField label="Температура, °C" value={waterTempC} onChangeText={setWaterTempC} placeholder="—" keyboardType="numeric" style={styles.gridField} />
+          <TextField label="Время, с" value={brewTimeS} onChangeText={(text) => { setBrewTimeS(text); setLocalError(null); }} placeholder="—" keyboardType="numeric" style={styles.gridField} />
+          <TextField label="Температура, °C" value={waterTempC} onChangeText={(text) => { setWaterTempC(text); setLocalError(null); }} placeholder="—" keyboardType="numeric" style={styles.gridField} />
         </View>
 
         {paramDescriptors.map(([key, descriptor]) => (
@@ -448,7 +461,10 @@ export function RecipeForm({
             key={key}
             label={`${descriptor.label} (${descriptor.unit}; ${descriptor.min}..${descriptor.max})`}
             value={methodParams[key] ?? ''}
-            onChangeText={(text) => setMethodParams((current) => ({ ...current, [key]: text }))}
+            onChangeText={(text) => {
+              setMethodParams((current) => ({ ...current, [key]: text }));
+              setLocalError(null);
+            }}
             placeholder={`${descriptor.min}..${descriptor.max}`}
             keyboardType="numeric"
           />

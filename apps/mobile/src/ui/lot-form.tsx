@@ -200,14 +200,20 @@ export function LotForm({
         <TextField
           label="Название"
           value={name}
-          onChangeText={setName}
+          onChangeText={(text) => {
+            setName(text);
+            setLocalError(null);
+          }}
           placeholder="Например: Эфиопия Иргачефф"
         />
 
         <TextField
           label="Вес покупки, г"
           value={weightG}
-          onChangeText={setWeightG}
+          onChangeText={(text) => {
+            setWeightG(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 1000"
           keyboardType="numeric"
         />
@@ -215,7 +221,10 @@ export function LotForm({
         <TextField
           label={`Цена покупки (${currency})`}
           value={price}
-          onChangeText={setPrice}
+          onChangeText={(text) => {
+            setPrice(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 1250.50"
           keyboardType="numeric"
         />
@@ -227,7 +236,10 @@ export function LotForm({
               key={code}
               label={code}
               selected={code === currency}
-              onPress={() => setCurrency(code)}
+              onPress={() => {
+                setCurrency(code);
+                setLocalError(null);
+              }}
             />
           ))}
         </View>
@@ -235,7 +247,10 @@ export function LotForm({
         <TextField
           label="Скидка (пусто — 0)"
           value={discount}
-          onChangeText={setDiscount}
+          onChangeText={(text) => {
+            setDiscount(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 50"
           keyboardType="numeric"
         />
@@ -243,7 +258,10 @@ export function LotForm({
         <TextField
           label="Доставка (пусто — 0)"
           value={shipping}
-          onChangeText={setShipping}
+          onChangeText={(text) => {
+            setShipping(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 300"
           keyboardType="numeric"
         />
@@ -251,7 +269,10 @@ export function LotForm({
         <TextField
           label="Дата покупки (UTC, ISO 8601)"
           value={purchasedAt}
-          onChangeText={setPurchasedAt}
+          onChangeText={(text) => {
+            setPurchasedAt(text);
+            setLocalError(null);
+          }}
           placeholder="2026-12-30T10:00:00.000Z"
         />
 

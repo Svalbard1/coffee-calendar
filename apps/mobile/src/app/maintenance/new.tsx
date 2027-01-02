@@ -71,7 +71,12 @@ export default function NewMaintenanceRuleScreen() {
               key={item.id}
               label={item.name}
               selected={selectedEquipmentId === item.id}
-              onPress={() => setSelectedEquipmentId(item.id)}
+              onPress={() => {
+                setSelectedEquipmentId(item.id);
+                // RB-FIX1: любое изменение входных данных сбрасывает
+                // локальную ошибку валидации.
+                setFormError(null);
+              }}
             />
           ))}
         </View>
@@ -79,7 +84,10 @@ export default function NewMaintenanceRuleScreen() {
         <TextField
           label="Интервал, дней"
           value={intervalText}
-          onChangeText={setIntervalText}
+          onChangeText={(text) => {
+            setIntervalText(text);
+            setFormError(null);
+          }}
           placeholder="Например, 30"
           keyboardType="numeric"
         />

@@ -127,6 +127,8 @@ export default function BrewNewScreen() {
     setSelectedEquipmentIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
+    // RB-FIX1: изменение входных данных сбрасывает локальную ошибку.
+    setLocalError(null);
   }
 
   const selectedRecipe: Recipe | null =
@@ -355,6 +357,8 @@ export default function BrewNewScreen() {
                 // Смена рецепта сбрасывает выбор партий (позиции компонентов
                 // нового рецепта не обязаны совпадать со старым выбором).
                 setLotSelection({});
+                // RB-FIX1: изменение входных данных сбрасывает локальную ошибку.
+                setLocalError(null);
               }}
             />
           ))}
@@ -363,7 +367,10 @@ export default function BrewNewScreen() {
         <TextField
           label="Количество порций"
           value={servingsText}
-          onChangeText={setServingsText}
+          onChangeText={(text) => {
+            setServingsText(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 2"
           keyboardType="numeric"
         />
@@ -373,12 +380,18 @@ export default function BrewNewScreen() {
           <Chip
             label="Рассчитано"
             selected={doseMode === 'calculated'}
-            onPress={() => setDoseMode('calculated')}
+            onPress={() => {
+              setDoseMode('calculated');
+              setLocalError(null);
+            }}
           />
           <Chip
             label="Вручную"
             selected={doseMode === 'manual'}
-            onPress={() => setDoseMode('manual')}
+            onPress={() => {
+              setDoseMode('manual');
+              setLocalError(null);
+            }}
           />
         </View>
         {doseMode === 'calculated' ? (
@@ -387,7 +400,10 @@ export default function BrewNewScreen() {
           <TextField
             label="Суммарная масса, г (целое >= 1)"
             value={manualDoseText}
-            onChangeText={setManualDoseText}
+            onChangeText={(text) => {
+              setManualDoseText(text);
+              setLocalError(null);
+            }}
             placeholder="Например: 40"
             keyboardType="numeric"
           />
@@ -413,12 +429,14 @@ export default function BrewNewScreen() {
                       key={lot.id}
                       label={`${lot.name} — остаток ${balances[lot.id] ?? 0} г`}
                       selected={lotSelection[ingredient.position] === lot.id}
-                      onPress={() =>
+                      onPress={() => {
                         setLotSelection((prev) => ({
                           ...prev,
                           [ingredient.position]: lot.id,
-                        }))
-                      }
+                        }));
+                        // RB-FIX1: изменение входных данных сбрасывает локальную ошибку.
+                        setLocalError(null);
+                      }}
                     />
                   ))}
                 </View>
@@ -461,14 +479,20 @@ export default function BrewNewScreen() {
           <Chip
             label="Без оценки"
             selected={rating === null}
-            onPress={() => setRating(null)}
+            onPress={() => {
+              setRating(null);
+              setLocalError(null);
+            }}
           />
           {RATING_OPTIONS.map((value) => (
             <Chip
               key={value}
               label={String(value)}
               selected={rating === value}
-              onPress={() => setRating(value)}
+              onPress={() => {
+                setRating(value);
+                setLocalError(null);
+              }}
             />
           ))}
         </View>
@@ -476,7 +500,10 @@ export default function BrewNewScreen() {
         <TextField
           label="Фактическое время, сек (опционально)"
           value={brewTimeText}
-          onChangeText={setBrewTimeText}
+          onChangeText={(text) => {
+            setBrewTimeText(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 180"
           keyboardType="numeric"
         />
@@ -484,7 +511,10 @@ export default function BrewNewScreen() {
         <TextField
           label="Фактический выход, г (опционально)"
           value={yieldText}
-          onChangeText={setYieldText}
+          onChangeText={(text) => {
+            setYieldText(text);
+            setLocalError(null);
+          }}
           placeholder="Например: 500"
           keyboardType="numeric"
         />
@@ -492,7 +522,10 @@ export default function BrewNewScreen() {
         <TextField
           label="Заметка (опционально)"
           value={notes}
-          onChangeText={setNotes}
+          onChangeText={(text) => {
+            setNotes(text);
+            setLocalError(null);
+          }}
           placeholder="Например: зерно вышло на последнюю треть"
           multiline
         />
