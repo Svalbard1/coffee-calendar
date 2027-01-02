@@ -162,6 +162,39 @@ export const BACKUP_ENTITIES: readonly BackupEntityDescriptor[] = [
     ],
     orderBy: ['id'],
   },
+  {
+    // RB-MNT1: maintenance_rule — правило обслуживания (класс A,
+    // tombstone deleted_at включается в экспорт, как у equipment).
+    fileName: 'maintenance_rule.csv',
+    tableName: 'maintenance_rule',
+    columns: [
+      'id', 'equipment_id', 'rule_type', 'interval_days', 'created_at',
+      'updated_at', 'deleted_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    // RB-MNT1: maintenance_event — событие выполнения (класс B,
+    // append-only; deleted_at нет).
+    fileName: 'maintenance_event.csv',
+    tableName: 'maintenance_event',
+    columns: [
+      'id', 'maintenance_rule_id', 'equipment_id', 'performed_at',
+      'notes', 'created_at',
+    ],
+    orderBy: ['id'],
+  },
+  {
+    // RB-MNT1: maintenance_void — зеркало отмены события (прецедент
+    // brew_void); op_id — собственный UUIDv7 отмены.
+    fileName: 'maintenance_void.csv',
+    tableName: 'maintenance_void',
+    columns: [
+      'op_id', 'correction_of', 'maintenance_event_id', 'occurred_at',
+      'device_id', 'reason',
+    ],
+    orderBy: ['op_id'],
+  },
 ];
 
 /** Экспортирует одну сущность в CSV (детерминированный порядок строк). */

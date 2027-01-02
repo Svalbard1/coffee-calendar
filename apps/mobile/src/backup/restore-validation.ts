@@ -5,7 +5,7 @@
  *
  * Три уровня проверки (чистые функции, без БД):
  * 1. validateManifestBytes — состав manifest.json (3 утверждённых поля,
- *    backup_format_version === BACKUP_FORMAT_VERSION (4), ISO 8601 UTC;
+ *    backup_format_version === BACKUP_FORMAT_VERSION (6), ISO 8601 UTC;
  *    неизвестные поля игнорируются);
  * 2. parseEntityCsv — заголовок === каталог формата, построчная валидация
  *    типов (целые без float/экспонент, ISO 8601 UTC даты, валидный JSON,

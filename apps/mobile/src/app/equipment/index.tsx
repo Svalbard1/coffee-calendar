@@ -79,6 +79,13 @@ function EquipmentList() {
           <Text style={typography.caption}>{loading ? 'Загрузка...' : `${equipment.length} шт.`}</Text>
         </View>
         <View style={styles.headerActions}>
+          {/* RB-MNT1: вход в экран «Обслуживание» (прецедент кнопки
+              «Аналитика» на brew/index). */}
+          <Button
+            label="Обслуживание"
+            variant="secondary"
+            onPress={() => router.push('/maintenance')}
+          />
           <Button label="+ Новое" onPress={() => router.push('/equipment/new')} />
         </View>
       </View>

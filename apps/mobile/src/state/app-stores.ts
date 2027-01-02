@@ -27,12 +27,14 @@ import { InventoryRepository } from '../repositories/inventory-repository';
 import { BrewSessionRepository } from '../repositories/brew-session-repository';
 import { EquipmentRepository } from '../repositories/equipment-repository';
 import { RecipeEquipmentRepository } from '../repositories/recipe-equipment-repository';
+import { MaintenanceRepository } from '../repositories/maintenance-repository';
 import type { RandomSource } from '../domain/recipe/uuid';
 import { createRecipesStore } from './recipes-store';
 import { createInventoryStore } from './inventory-store';
 import { createBrewSessionStore } from './brew-session-store';
 import { createDataStore } from './data-store';
 import { createEquipmentStore } from './equipment-store';
+import { createMaintenanceStore } from './maintenance-store';
 import { createDeviceIdSource } from './device-identity';
 import { createExpoDataFileGateway } from '../files/expo-data-files';
 
@@ -62,6 +64,8 @@ export interface AppContainer {
   equipmentRepo: EquipmentRepository;
   /** RecipeEquipmentRepository — связи «Рецепт — Оборудование» (RB-EQ1). */
   recipeEquipmentRepo: RecipeEquipmentRepository;
+  /** MaintenanceRepository — правила обслуживания и события (RB-MNT1). */
+  maintenanceRepo: MaintenanceRepository;
 }
 
 let container: AppContainer | null = null;
@@ -91,6 +95,10 @@ export function getAppContainer(): AppContainer {
       db,
       randomSource: expoCryptoRandomSource,
     });
+    const maintenanceRepo = new MaintenanceRepository({
+      db,
+      randomSource: expoCryptoRandomSource,
+    });
     container = {
       db,
       recipeRepo,
@@ -98,6 +106,7 @@ export function getAppContainer(): AppContainer {
       brewSessionRepo,
       equipmentRepo,
       recipeEquipmentRepo,
+      maintenanceRepo,
     };
   }
   return container;
@@ -176,4 +185,15 @@ export const useDataStore = createDataStore(getAppContainer().db, createExpoData
 export const useEquipmentStore = createEquipmentStore(
   getAppContainer().equipmentRepo,
   getAppContainer().recipeEquipmentRepo,
+);
+
+/**
+ * Стор Maintenance приложения (RB-MNT1): репозиторий правил из
+ * контейнера, оборудование — для пикера создания правила, device_id —
+ * та же ячейка SecureStore `coffee-calendar-device-id` (B-11, finding F-1).
+ */
+export const useMaintenanceStore = createMaintenanceStore(
+  getAppContainer().maintenanceRepo,
+  getAppContainer().equipmentRepo,
+  appDeviceIdSource,
 );

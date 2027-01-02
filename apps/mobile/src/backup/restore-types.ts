@@ -2,15 +2,15 @@
  * Спецификации формата Full Restore (RB-BK2, план §3.2–3.3).
  *
  * Единственный источник истины для reverse-операции RB-BK1:
- * - состав и типы колонок 12 сущностей (паритет с BACKUP_ENTITIES
+ * - состав и типы колонок 15 сущностей (паритет с BACKUP_ENTITIES
  *   фиксируется тестом restore-parity — дрейф каталога невозможен);
- * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005/006/007);
+ * - порядок импорта (топологический, с учётом FK-графа 002/003/004/005/006/007/009);
  * - порядок удаления при замене (обратный топологическому);
- * - точные DDL 11 DELETE-триггеров (копии миграций 002/003/004/005/006/007 —
+ * - точные DDL 14 DELETE-триггеров (копии миграций 002/003/004/005/006/007/009 —
  *   restore снимает и восстанавливает их на время транзакции, LO-6);
  * - спецификации связей (FK-препроверка ДО применения, LO-6).
  *
- * Nullability колонок точно соответствует DDL миграций 002/003/004/005/006
+ * Nullability колонок точно соответствует DDL миграций 002/003/004/005/006/007/009
  * (сверено построчно): ошибка в flag означала бы либо отказ на
  * валидных данных, либо пропуск NOT NULL-нарушения до вставки.
  */
@@ -61,11 +61,13 @@ export interface RestoreResult {
 
 /**
  * Каталог сущностей формата в ПОРЯДКЕ ИМПОРТА (топологический, FK-граф
- * 002/003/004/005/006): recipe -> recipe_ingredient -> coffee_lot ->
+ * 002/003/004/005/006/007/009): recipe -> recipe_ingredient -> coffee_lot ->
  * brew_session -> recipe_snapshot -> recipe_snapshot_ingredient ->
  * brew_void -> inventory_movement -> equipment -> recipe_equipment ->
- * brew_session_equipment. Каждый FK-потомок идёт после своего родителя
- * (brew_session_equipment — после brew_session и equipment).
+ * brew_session_equipment -> brew_log_coffee_consumption ->
+ * maintenance_rule -> maintenance_event -> maintenance_void. Каждый
+ * FK-потомок идёт после своего родителя (maintenance_void — после
+ * maintenance_event; maintenance_rule — после equipment).
  */
 export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
   {
@@ -287,6 +289,56 @@ export const RESTORE_ENTITIES: readonly RestoreEntitySpec[] = [
       { name: 'device_id', type: 'text', nullable: false },
     ],
   },
+  // RB-MNT1: maintenance_rule — в конце топологического порядка
+  // импорта (правило ссылается на equipment, которое импортируется
+  // раньше). interval_days — целое > 0 (CHECK миграции 009), тип
+  // формата 'integer'; created_at/updated_at/deleted_at — ISO 8601 UTC.
+  {
+    table: 'maintenance_rule',
+    csvFile: 'maintenance_rule.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'equipment_id', type: 'text', nullable: false },
+      { name: 'rule_type', type: 'text', nullable: false },
+      { name: 'interval_days', type: 'integer', nullable: false },
+      { name: 'created_at', type: 'datetime', nullable: false },
+      { name: 'updated_at', type: 'datetime', nullable: false },
+      { name: 'deleted_at', type: 'datetime', nullable: true },
+    ],
+  },
+  // RB-MNT1: maintenance_event — после maintenance_rule и equipment
+  // (два FK: правило и оборудование). notes — nullable.
+  {
+    table: 'maintenance_event',
+    csvFile: 'maintenance_event.csv',
+    primaryKey: ['id'],
+    columns: [
+      { name: 'id', type: 'text', nullable: false },
+      { name: 'maintenance_rule_id', type: 'text', nullable: false },
+      { name: 'equipment_id', type: 'text', nullable: false },
+      { name: 'performed_at', type: 'datetime', nullable: false },
+      { name: 'notes', type: 'text', nullable: true },
+      { name: 'created_at', type: 'datetime', nullable: false },
+    ],
+  },
+  // RB-MNT1: maintenance_void — в конце топологического порядка
+  // (FK maintenance_event_id → maintenance_event(id), RESTRICT).
+  // correction_of — id отменяемого события БЕЗ FK в схеме (прецедент
+  // brew_void.correction_of): в RESTORE_RELATIONS не входит.
+  {
+    table: 'maintenance_void',
+    csvFile: 'maintenance_void.csv',
+    primaryKey: ['op_id'],
+    columns: [
+      { name: 'op_id', type: 'text', nullable: false },
+      { name: 'correction_of', type: 'text', nullable: false },
+      { name: 'maintenance_event_id', type: 'text', nullable: false },
+      { name: 'occurred_at', type: 'datetime', nullable: false },
+      { name: 'device_id', type: 'text', nullable: false },
+      { name: 'reason', type: 'text', nullable: true },
+    ],
+  },
 ];
 
 /**
@@ -310,12 +362,17 @@ export const RESTORE_DELETE_ORDER: readonly string[] = [
   'recipe_ingredient',
   'recipe_equipment',
   'recipe',
+  // RB-MNT1: дети maintenance удаляются раньше equipment (FK RESTRICT):
+  // void → event → rule, затем parents.
+  'maintenance_void',
+  'maintenance_event',
+  'maintenance_rule',
   'coffee_lot',
   'equipment',
 ];
 
 /**
- * Связи FK-графа схемы (002/003/004/005/006/007) для пре-проверки ДО
+ * Связи FK-графа схемы (002/003/004/005/006/007/009) для пре-проверки ДО
  * применения (LO-6). ВНИМАНИЕ: recipe_snapshot.recipe_id — БЕЗ FK в
  * схеме (D2): в этот список НЕ входит, импортируется дословно без
  * проверки принадлежности. RB-CONS1/миграция 007: у
@@ -341,14 +398,21 @@ export const RESTORE_RELATIONS: readonly RestoreRelationSpec[] = [
   // coffee_lot), оба RESTRICT.
   { childTable: 'brew_log_coffee_consumption', childColumn: 'brew_session_id', parentTable: 'brew_session', parentColumn: 'id' },
   { childTable: 'brew_log_coffee_consumption', childColumn: 'lot_id', parentTable: 'coffee_lot', parentColumn: 'id' },
+  // RB-MNT1: maintenance_rule → equipment; maintenance_event →
+  // maintenance_rule + equipment; maintenance_void → maintenance_event
+  // (correction_of — БЕЗ FK в схеме, не проверяется).
+  { childTable: 'maintenance_rule', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
+  { childTable: 'maintenance_event', childColumn: 'maintenance_rule_id', parentTable: 'maintenance_rule', parentColumn: 'id' },
+  { childTable: 'maintenance_event', childColumn: 'equipment_id', parentTable: 'equipment', parentColumn: 'id' },
+  { childTable: 'maintenance_void', childColumn: 'maintenance_event_id', parentTable: 'maintenance_event', parentColumn: 'id' },
 ];
 
 /**
- * Имена 11 DELETE-триггеров запрета физического удаления
- * (002/003/004/005/006/007). Restore снимает их на время транзакции
- * и восстанавливает после DELETE (LO-6: полная замена активных данных;
- * триггеры защищают от непреднамеренного удаления, а restore —
- * намеренная утверждённая операция владельца).
+ * Имена 14 DELETE-триггеров запрета физического удаления
+ * (002/003/004/005/006/007/009). Restore снимает их на время
+ * транзакции и восстанавливает после DELETE (LO-6: полная замена
+ * активных данных; триггеры защищают от непреднамеренного удаления,
+ * а restore — намеренная утверждённая операция владельца).
  */
 export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'recipe_no_physical_delete',
@@ -362,6 +426,9 @@ export const RESTORE_DELETE_TRIGGER_NAMES: readonly string[] = [
   'recipe_equipment_no_physical_delete',
   'brew_session_equipment_no_physical_delete',
   'brew_log_coffee_consumption_no_physical_delete',
+  'maintenance_rule_no_physical_delete',
+  'maintenance_event_no_physical_delete',
+  'maintenance_void_no_physical_delete',
 ];
 
 /**
@@ -425,5 +492,21 @@ export const RESTORE_DELETE_TRIGGER_DDL: readonly string[] = [
     + ' BEFORE DELETE ON brew_log_coffee_consumption'
     + ' BEGIN'
     + "   SELECT RAISE(ABORT, 'удаление brew_log_coffee_consumption запрещено (append-only, RB-CONS1); возврат расхода фиксируется MOVEMENT_VOID в журнале inventory_movement');"
+    + ' END',
+  // RB-MNT1: копии DDL миграции 009 (дословно).
+  'CREATE TRIGGER IF NOT EXISTS maintenance_rule_no_physical_delete'
+    + ' BEFORE DELETE ON maintenance_rule'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'удаление maintenance_rule запрещено (RB-MNT1, класс A): архивирование — UPDATE deleted_at (tombstone)');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS maintenance_event_no_physical_delete'
+    + ' BEFORE DELETE ON maintenance_event'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'удаление maintenance_event запрещено (append-only, Q2=(a)/RB-MNT1); отмена — строка maintenance_void, событие не изменяется');"
+    + ' END',
+  'CREATE TRIGGER IF NOT EXISTS maintenance_void_no_physical_delete'
+    + ' BEFORE DELETE ON maintenance_void'
+    + ' BEGIN'
+    + "   SELECT RAISE(ABORT, 'удаление maintenance_void запрещено (зеркало отмены, B-8/RB-MNT1): повторная отмена события создаёт новую строку');"
     + ' END',
 ];
